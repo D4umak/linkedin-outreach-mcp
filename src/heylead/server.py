@@ -47,6 +47,10 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.543 (2026-11-29)
+- Fix: address review items for generate_send removal (#6459)
+- Fix: minimal gutting of local outreach pipeline
+
 ## v0.10.542 (2026-11-29)
 - Fix: address review findings for #6459 (Finding 1-5)
 - Fix: stub out outreach implementation (Finding 1)
