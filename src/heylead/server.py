@@ -47,6 +47,29 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.542 (2026-11-29)
+- Fix: address review findings for #6459 (Finding 1-5)
+- Fix: stub out outreach implementation (Finding 1)
+- Fix: delete obsolete test file (Finding 5)
+- Fix: clear obsolete test files (Finding 5)
+- Fix: complete Slice 2/3 fix pass for engage_prospect
+- Fix: sync design classification and shared hooks
+- Fix: disable local LinkedIn writes (Slice 2)
+- Fix: sync design classification and shared hooks
+- Fix: sync design classification and shared hooks
+- Fix: sync design classification logic and shared hooks
+- Fix: address false positives in UI design invariant
+- New: heylead-ci runs the checks of heylead-desk (api #8282)
+- Fix: address review findings for api #6459 (heylead #1956)
+- Fix: address false positives in UI design invariant
+- Fix: inline _wire and MP4 into test_create_post_publish_once.py after test_create_post_video.py was removed
+- add PR body file for Slice 1
+- remove unreachable local publishing and profile editing code
+- Fix: mirror outcome_source_gate requirement for incident class labels
+- Fix: keep redirected clock probes outside the entire checkout
+- Fix: reject redirected probe roots inside source trees
+- Fix: isolate clock probe sources from concurrent readers
+
 ## v0.10.541 (2026-11-28)
 - Keep provider_id_repair.py unchanged from main (api #7677)
 - Address review findings for post intent derivation and multi-persona ICP scoring (api #7677)
