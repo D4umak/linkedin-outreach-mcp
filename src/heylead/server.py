@@ -47,6 +47,14 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.545 (2026-11-30)
+- Fix: synchronize job title cleaning logic with api (api #8358)
+- New: home_reading_8339.py, the reader of api #8339's metric (slice 2)
+- Fix: sanitize ICP job titles on save and sync (api #8358)
+- a queue or shepherd addition is done only on a hands-off merge (api #8330)
+- Fix: name a green opted-in PR left unlabelled; pr_wait exits after 3 h with no wake (api #8330)
+- Fix: serve heylead-desk, guard the repo lists against the merge queue's (api #8330)
+
 ## v0.10.544 (2026-11-29)
 - New: site_skin_reading.py, the only reader of #8332's metric (api #8332)
 - the stamp's run number is heylead-ci's own and does not resolve (api #8336)

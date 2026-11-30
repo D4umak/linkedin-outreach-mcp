@@ -54,7 +54,8 @@ def clean_titles(titles: Iterable[Any] | None) -> list[str]:
 def strip_non_titles(icp: dict[str, Any]) -> list[str]:
     """Remove non-titles from every title list in a stored or generated ICP. Returns what went.
 
-    The lists: ``icps[].job_titles.include`` and the ``job_titles`` entry of
+    The lists: ``job_titles.include``, ``job_titles.exclude``, ``target_titles``,
+    ``exclude_titles``, legacy ``persona["titles"]``, and the ``job_titles`` entry of
     ``icps[].field_evidence`` (generated ICPs), and ``segments[].titles``
     (campaigns). Edits ``icp`` in place.
     """
@@ -70,19 +71,52 @@ def strip_non_titles(icp: dict[str, Any]) -> list[str]:
                     removed.append(text)
         return [v for v in values if is_job_title(v)]
 
+    # Flat lists at the root
+    for key in ("target_titles", "exclude_titles"):
+        if isinstance(icp.get(key), list):
+            icp[key] = _clean(icp[key])
+
+    # Nested job_titles dict at the root
+    jt = icp.get("job_titles")
+    if isinstance(jt, dict):
+        for side in ("include", "exclude"):
+            if isinstance(jt.get(side), list):
+                jt[side] = _clean(jt.get(side))
+
     for persona in icp.get("icps") or []:
         if not isinstance(persona, dict):
             continue
+
+        # Legacy persona["titles"]
+        if isinstance(persona.get("titles"), list):
+            persona["titles"] = _clean(persona["titles"])
+
+        # Legacy persona["persona"]["titles"]
+        per = persona.get("persona")
+        if isinstance(per, dict) and isinstance(per.get("titles"), list):
+            per["titles"] = _clean(per.get("titles"))
+
         titles = persona.get("job_titles")
-        if isinstance(titles, dict) and isinstance(titles.get("include"), list):
-            titles["include"] = _clean(titles["include"])
+        if isinstance(titles, dict):
+            for side in ("include", "exclude"):
+                if isinstance(titles.get(side), list):
+                    titles[side] = _clean(titles.get(side))
         elif isinstance(titles, list):
             persona["job_titles"] = _clean(titles)
+
+        # Persona flat lists
+        for key in ("target_titles", "exclude_titles"):
+            if isinstance(persona.get(key), list):
+                persona[key] = _clean(persona.get(key))
+
         for evidence in persona.get("field_evidence") or []:
-            if isinstance(evidence, dict) and evidence.get("field_name") == "job_titles":
+            if isinstance(evidence, dict) and evidence.get("field_name") in ("job_titles", "titles"):
                 if isinstance(evidence.get("value"), list):
-                    evidence["value"] = _clean(evidence["value"])
+                    evidence["value"] = _clean(evidence.get("value"))
     for segment in icp.get("segments") or []:
-        if isinstance(segment, dict) and isinstance(segment.get("titles"), list):
-            segment["titles"] = _clean(segment["titles"])
+        if not isinstance(segment, dict):
+            continue
+        for key in ("titles", "exclude_titles"):
+            if isinstance(segment.get(key), list):
+                segment[key] = _clean(segment[key])
     return removed
