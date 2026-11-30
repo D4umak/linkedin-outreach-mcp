@@ -4,7 +4,7 @@
       "type": "stdio",
       "command": "uvx",
       "args": [
-        "heylead@0.10.543"
+        "heylead@0.10.544"
       ]
     }
   }

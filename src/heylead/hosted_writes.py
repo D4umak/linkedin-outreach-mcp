@@ -25,6 +25,8 @@ dashboard page is built with ``dashboard_links.dashboard_url``.
 
 from __future__ import annotations
 
+from typing import Any
+
 from . import config, constants
 from .dashboard_links import dashboard_url
 
@@ -397,6 +399,53 @@ def send_message_no_chat(name: str) -> str:
             "or find its chat_id with inbox(action='list')."
         )
     return send_message_no_outreach("")
+
+
+# ── a send the cloud holds for the owner's yes (heylead-api #8272, send_yes) ──
+#
+# The cloud answers needs_yes when a send asked from a chat app waits for the owner's yes.
+# Nothing was sent; asking again stores nothing new. The words name no place: where the
+# owner says yes ships in a later outcome (heylead-api #8301). Copy approved by Denys,
+# 29 Nov 2026 (heylead-api#8272 comment 7252873543). ``{within}`` is "within N minutes"
+# from the time left, or "soon" when the cloud did not say.
+
+REPLY_WAITS_FOR_YES = (
+    "Not sent yet. It waits for your yes. If you do not confirm it {within}, it is dropped and "
+    "nothing is sent. Do not ask again: a second ask does not send it sooner."
+)
+COMMENT_WAITS_FOR_YES = (
+    "This reply is not sent yet. It waits for your yes. If you do not confirm it {within}, it is "
+    "dropped and nothing is sent. Do not ask again: a second ask does not send it sooner."
+)
+POST_WAITS_FOR_YES = (
+    "Not published yet. The post waits for your yes. If you do not confirm it {within}, it is "
+    "dropped and nothing is published. Do not ask again: a second ask does not publish it sooner."
+)
+
+
+def _within(expires_at: Any = None, now: float | None = None) -> str:
+    """'within 1 minute', 'within N minutes', hours from 120 minutes; 'soon' with no time."""
+    import time
+
+    try:
+        left = float(expires_at) - (time.time() if now is None else now)
+    except (TypeError, ValueError):
+        return "soon"
+    if left <= 0:
+        return "soon"
+    minutes = max(1, int((left + 59) // 60))
+    if minutes >= 120:
+        return f"within {minutes // 60} hours"
+    return "within 1 minute" if minutes == 1 else f"within {minutes} minutes"
+
+
+def waits_for_yes(template: str, expires_at: Any = None, now: float | None = None) -> str:
+    return template.format(within=_within(expires_at, now))
+
+
+def is_needs_yes(status: int, body: Any) -> bool:
+    """The cloud's 409 for a held send: {"detail", "code": "needs_yes", "send_request_id", "expires_at"}."""
+    return status == 409 and isinstance(body, dict) and body.get("code") == "needs_yes"
 
 
 def reply_failed(detail: str = "") -> str:

@@ -47,6 +47,14 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.544 (2026-11-29)
+- New: site_skin_reading.py, the only reader of #8332's metric (api #8332)
+- the stamp's run number is heylead-ci's own and does not resolve (api #8336)
+- Fix: desk stamp links heylead's run; docs say nothing enforces desk merges (api #8330, review of 7a07499d)
+- desk queue commit pushed to main (api #8330, #8188)
+- New: heylead-desk merges through the queue (api #8330)
+- New: a chat send the cloud holds reads as waiting for a yes (heylead-api#8272)
+
 ## v0.10.543 (2026-11-29)
 - Fix: address review items for generate_send removal (#6459)
 - Fix: minimal gutting of local outreach pipeline
