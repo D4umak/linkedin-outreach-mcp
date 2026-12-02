@@ -17,7 +17,10 @@ from typing import Any
 
 from ..ai.icp_generator_v2 import generate_icp_v2
 from ..ai.icp_schemas import IcpResult, SingleIcp, icp_result_from_dict, icp_result_to_json
-from ..config import apply_free_monthly_caps, get_active_org_id, has_local_llm_key, is_backend_mode
+from ..config import (
+    apply_free_monthly_caps, bind_active_org, bound_active_org_changed, get_active_org_id,
+    get_active_org_selection, has_local_llm_key, is_backend_mode, scoped_active_org,
+)
 from ..constants import (
     FREE_MAX_ICP_V2_GENERATIONS,
     TIER_PRO,
@@ -198,6 +201,7 @@ async def _normalize_icp_result(
     return result
 
 
+@scoped_active_org
 async def run_generate_icp(
     target_description: str,
     company_context: str = "",
@@ -221,6 +225,13 @@ async def run_generate_icp(
     goal_key = goals.normalize_goal(goal)
     if goal_key is None:
         return f"❌ Unknown goal '{goal}'. Valid values: {', '.join(goals.VALID_GOALS)}."
+
+    hosted = is_backend_mode()
+    uses_hosted_standalone = hosted and not has_local_llm_key()
+    local_selection = get_active_org_selection() if hosted and not uses_hosted_standalone else None
+    if local_selection and local_selection[0]:
+        bind_active_org(local_selection[0], selection=local_selection)
+    changed_message = "The workspace changed before HeyLead could save the ICP. Retry in the original workspace."
 
     # ── Step 0: Check setup ──
     setup_done = await run_db(get_setting, "setup_complete", False)
@@ -247,12 +258,26 @@ async def run_generate_icp(
                 f"  {facts.PRO_UPGRADE_LINE}"
             )
 
+    if local_selection is not None and not local_selection[0]:
+        from .organization import default_editor_workspace
+
+        workspace = await default_editor_workspace()
+        if get_active_org_selection() != local_selection:
+            return changed_message
+        if not workspace:
+            return "Select a workspace with organization(action='switch') before generating a hosted ICP."
+        bind_active_org(workspace, selection=local_selection)
+    if bound_active_org_changed():
+        return changed_message
+
     # ── Step 2: Get user context ──
     # The workspace's seat, not the laptop's owner (services/sender_context.py).
     from ..services.sender_context import sender_context
     user_context = await sender_context()
 
-    if is_backend_mode() and not has_local_llm_key():
+    if bound_active_org_changed():
+        return changed_message
+    if uses_hosted_standalone:
         return await _run_hosted_standalone_icp(
             target_description, company_context, focus_query, user_context, decision_makers_only, goal_key,
         )
@@ -268,12 +293,16 @@ async def run_generate_icp(
             goal=goal_key,
         )
     except Exception as e:
+        if bound_active_org_changed():
+            return changed_message
         logger.error(f"ICP generation failed: {e}", exc_info=True)
         return (
             f"ICP generation failed: {e}\n\n"
             "Check your LLM API key configuration."
         )
 
+    if bound_active_org_changed():
+        return changed_message
     if not result.icps:
         return (
             "Could not generate any ICPs meeting the confidence threshold.\n\n"
@@ -283,34 +312,46 @@ async def run_generate_icp(
 
     # ── Step 4: Persist to DB ──
     best_confidence = max(icp.overall_confidence for icp in result.icps)
-    icp_id = await run_db(save_icp, name=result.campaign_name or cut_at_word(target_description, 40),
+    def save_in_workspace(**fields):
+        if bound_active_org_changed():
+            return None
+        return save_icp(**fields)
+
+    icp_id = await run_db(save_in_workspace, name=result.campaign_name or cut_at_word(target_description, 40),
         icp_json=icp_result_to_json(result),
         target_desc=target_description,
         source_url=company_context if company_context.startswith("http") else "",
         confidence=best_confidence,)
+    if icp_id is None:
+        return changed_message
 
     # Track usage
     await run_db(increment_usage, "icps_generated")
 
-    watchlist_info = await _create_icp_watchlists(result, target_description)
+    watchlist_info = ""
+    if not bound_active_org_changed():
+        watchlist_info = await _create_icp_watchlists(result, target_description)
 
-    # The research agent may replace `result`; keep the audit it carried.
+    # The research agent may replace the saved result. Preserve its audit.
     goal_match = dict((result.source_info or {}).get("goal_match") or {})
-
-    # ── Step 6: Research who persona 1 matches (observe/act; never writes outreach) ──
     research_note = ""
-    try:
-        from ..services.icp_research import maybe_run_icp_research
-        outcome = await maybe_run_icp_research(icp_id, target_description, goal=goal_key)
-        if outcome.applied and outcome.result is not None:
-            result = outcome.result
-        research_note = outcome.summary
-    except Exception as e:
-        logger.debug("ICP research agent failed: %s", e)
+    if not bound_active_org_changed():
+        try:
+            from ..services.icp_research import maybe_run_icp_research
+
+            outcome = await maybe_run_icp_research(icp_id, target_description, goal=goal_key)
+            if not bound_active_org_changed():
+                if outcome.applied and outcome.result is not None:
+                    result = outcome.result
+                research_note = outcome.summary
+        except Exception as e:
+            logger.debug("ICP research agent failed: %s", e)
 
     # ── Step 7: Format output ──
     output = _format_icp_output(result, icp_id, target_description)
     output += _format_icp_goal_match(goal_match)
+    if bound_active_org_changed():
+        output += "\n\nYour ICP was saved in the original workspace."
     if watchlist_info:
         output += watchlist_info
     if research_note:
@@ -344,11 +385,15 @@ async def _create_icp_watchlists(result: IcpResult, target_description: str) -> 
         icp_json_str = icp_result_to_json(result)
         # Sync DB helper (lists + inserts watchlists) — must not run on the
         # event loop thread, where get_db() raises.
-        wl_ids = await run_db(
-            create_watchlists_from_icp,
-            icp_json=icp_json_str,
-            icp_name=result.campaign_name or cut_at_word(target_description, 40),
-        )
+        def create_in_workspace():
+            if bound_active_org_changed():
+                return []
+            return create_watchlists_from_icp(
+                icp_json=icp_json_str,
+                icp_name=result.campaign_name or cut_at_word(target_description, 40),
+            )
+
+        wl_ids = await run_db(create_in_workspace)
         if wl_ids:
             watchlist_info = f"\n\nSignal monitoring: Created {count_noun(len(wl_ids), 'watchlist')} from ICP keywords. The scheduler will monitor LinkedIn posts for these terms."
     except Exception as e:

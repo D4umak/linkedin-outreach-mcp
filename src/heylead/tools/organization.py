@@ -46,6 +46,24 @@ async def _orgs_payload() -> dict[str, Any]:
     return resp.json()
 
 
+async def default_editor_workspace() -> str:
+    """Resolve the existing signed-in default only for an editor or owner."""
+    try:
+        payload = await _orgs_payload()
+    except Exception:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    workspace = payload.get("default_org_id")
+    orgs = payload.get("orgs")
+    if isinstance(workspace, str) and workspace and isinstance(orgs, list) and any(
+        isinstance(org, dict) and org.get("id") == workspace and org.get("role") in {"owner", "editor"}
+        for org in orgs
+    ):
+        return workspace
+    return ""
+
+
 async def fetch_active_role() -> str | None:
     try:
         data = await _orgs_payload()

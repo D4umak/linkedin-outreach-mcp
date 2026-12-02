@@ -401,13 +401,14 @@ async def run_create_campaign(
 
     from ..constants import DEFAULT_LLM_MODELS
 
-    local_keys = get_api_keys() if is_backend_mode() else {}
+    hosted = is_backend_mode()
+    local_keys = get_api_keys() if hosted else {}
     has_local_extractor = any(local_keys.get(provider) for provider in DEFAULT_LLM_MODELS)
-    use_hosted_competitors = is_backend_mode() and not (has_local_extractor and get_serper_api_key())
-    workspace_selection = get_active_org_selection() if use_hosted_competitors else None
+    use_hosted_competitors = hosted and not (has_local_extractor and get_serper_api_key())
+    workspace_selection = get_active_org_selection() if hosted else None
     workspace_id = workspace_selection[0] if workspace_selection is not None else ""
     if workspace_id:
-        bind_active_org(workspace_id)
+        bind_active_org(workspace_id, selection=workspace_selection)
     workspace_changed = "The workspace changed before HeyLead could create the campaign. Retry in the original workspace."
 
     def workspace_has_changed() -> bool:
@@ -465,24 +466,14 @@ async def run_create_campaign(
     from ..linkedin.backend_client import BackendClient
 
     if workspace_selection is not None and not workspace_id and isinstance(client, BackendClient):
-        from .organization import _orgs_payload
+        from .organization import default_editor_workspace
 
-        try:
-            organizations = await _orgs_payload()
-        except Exception:
-            organizations = {}
+        workspace_id = await default_editor_workspace()
         if workspace_has_changed():
             return workspace_changed
-        orgs = organizations.get("orgs") if isinstance(organizations, dict) else None
-        default = organizations.get("default_org_id") if isinstance(organizations, dict) else None
-        if isinstance(default, str) and default and isinstance(orgs, list) and any(
-            isinstance(org, dict) and org.get("id") == default and org.get("role") in {"owner", "editor"}
-            for org in orgs
-        ):
-            workspace_id = default
-            bind_active_org(workspace_id)
-        else:
+        if not workspace_id:
             return "Select a workspace with organization(action='switch') before creating a hosted campaign."
+        bind_active_org(workspace_id, selection=workspace_selection)
 
     # ── Step 2b: Resolve search account (separate from sending account) ──
     from ..services.search_account_resolver import resolve_search_account
@@ -623,7 +614,7 @@ async def run_create_campaign(
     )
     if not competitor_names:
         try:
-            if workspace_selection is None:
+            if not use_hosted_competitors:
                 competitor_names = await _research_campaign_competitors(
                     goal=wanted_goal,
                     company_context=company_context,

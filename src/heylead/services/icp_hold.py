@@ -21,6 +21,8 @@ standing. An edit of the ICP's persona lists (their hash) lifts it.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import hashlib
 import json
 import logging
@@ -110,24 +112,33 @@ def _store_hold(icp_id: str, *, reason: str, mode: str, at: int, pending_post: b
 
 async def record_icp_hold(
     icp_id: str, *, reason: str, mode: str, decided_at: int | None = None, kind: str = "",
+    workspace_changed: Callable[[], bool] | None = None,
 ) -> str:
     """Record the research agent's hold. Returns what happened to it.
 
     "observe" (nothing stored: observe gates nothing), "local" (direct mode,
-    the local record gates), "hosted" (the api recorded it) or "pending" (the
-    api has not got it yet; the next sync push retries).
+    the local record gates), "hosted" (the api recorded it), "pending" (a
+    later sync can retry it), or "skipped" (the invocation scope changed).
     """
     if mode != "act" or not icp_id:
         return "observe"
     at = int(decided_at or time.time())
     hosted = config.is_backend_mode()
-    await run_db(_store_hold, icp_id, reason=reason, mode=mode, at=at, pending_post=hosted, kind=kind)
+    def store_in_workspace():
+        if workspace_changed is not None and workspace_changed():
+            return False
+        _store_hold(icp_id, reason=reason, mode=mode, at=at, pending_post=hosted, kind=kind)
+        return True
+
+    if not await run_db(store_in_workspace):
+        return "skipped"
     if not hosted:
         return "local"
-    return "hosted" if await post_icp_hold(icp_id) else "pending"
+    scope = {"workspace_changed": workspace_changed} if workspace_changed is not None else {}
+    return "hosted" if await post_icp_hold(icp_id, **scope) else "pending"
 
 
-async def post_icp_hold(icp_id: str) -> bool:
+async def post_icp_hold(icp_id: str, *, workspace_changed: Callable[[], bool] | None = None) -> bool:
     """POST the stored hold to the api. True once the api has it (or never will).
 
     404 (the ICP is not in the workspace yet), a 5xx or no answer keep it
@@ -137,6 +148,8 @@ async def post_icp_hold(icp_id: str) -> bool:
     hold = await run_db(get_hold, icp_id)
     if not hold or not hold.get("pending_post"):
         return True
+    if workspace_changed is not None and workspace_changed():
+        return False
     from .cloud_sync import _base_url, _headers
 
     body = {"reason": hold.get("reason") or "", "mode": hold.get("mode") or "act",

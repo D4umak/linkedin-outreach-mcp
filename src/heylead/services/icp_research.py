@@ -25,6 +25,7 @@ from ..constants import (
     ICP_RESEARCH_TIMEOUT_SECONDS,
     ICP_RESEARCH_VALID_DECISIONS,
 )
+from ..config import active_org_is_bound, bound_active_org_changed
 from ..db.async_bridge import run_db
 from ..db.queries import get_icp, get_setting, log_action, update_icp
 from ..flags import flag_enabled
@@ -247,6 +248,10 @@ def apply_persona_patch(data: dict[str, Any], patch: dict[str, Any]) -> dict[str
     return out
 
 
+def _workspace_changed_result() -> IcpResearchOutcome:
+    return IcpResearchOutcome(decision="keep", reason="workspace changed")
+
+
 async def maybe_run_icp_research(
     icp_id: str,
     target_description: str = "",
@@ -288,6 +293,8 @@ async def maybe_run_icp_research(
             timeout_seconds=float(ICP_RESEARCH_TIMEOUT_SECONDS),
             result_chars=ICP_RESEARCH_RESULT_CHARS,
         )
+        if bound_active_org_changed():
+            return _workspace_changed_result()
         result = await run_agent_loop(
             system=ICP_RESEARCH_SYSTEM,
             context=context,
@@ -297,6 +304,8 @@ async def maybe_run_icp_research(
             call_llm_fn=call_llm_fn,
             valid_decisions=ICP_RESEARCH_VALID_DECISIONS,
         )
+        if bound_active_org_changed():
+            return _workspace_changed_result()
         if result.failure:
             # Not a keep (heylead-api#3390): the ICP stays, nothing is scored, no sibling is woken.
             await model_failure.loop_failed(actor="icp_research", failure=result.failure, detail=result.error)
@@ -325,15 +334,20 @@ async def maybe_run_icp_research(
             icp_id, result, mode=mode, enrich_fn=enrich_fn, run=run, goal=goal,
             persona_info=persona_info,
         )
+        if bound_active_org_changed():
+            return outcome
         await after_sibling_loop(
             agent="icp_research",
             campaign_id="",
             decision=outcome.decision,
             reason=outcome.reason,
             config=cfg,
+            **({"workspace_changed": bound_active_org_changed} if active_org_is_bound() else {}),
         )
         return outcome
     except Exception as e:
+        if bound_active_org_changed():
+            return _workspace_changed_result()
         logger.warning("ICP research agent failed: %s", e)
         await model_failure.loop_failed(actor="icp_research", failure=model_failure.EXCEPTION, detail=str(e))
         return IcpResearchOutcome(
@@ -510,6 +524,9 @@ async def _default_preview(icp_id: str, *, run: dict[str, Any] | None = None, go
     except Exception as e:
         logger.debug("ICP research search-account resolve failed: %s", e)
 
+    if bound_active_org_changed():
+        await client.close()
+        return "preview skipped: workspace changed"
     keywords, filters = build_segment_query(segments[0], use_sales_nav)
     if not keywords and not filters:
         if run is not None:
@@ -617,11 +634,15 @@ async def _apply_decision(
                 reason = f"The audience is too small, and the proposed change narrows it further. {reason}"
 
     for step in result.steps:
+        if bound_active_org_changed():
+            return _workspace_changed_result()
         await run_db(
             log_action, "icp_research_step",
             result=str(step.get("action") or ""),
             details=step,
         )
+    if bound_active_org_changed():
+        return _workspace_changed_result()
     await run_db(
         log_action, "icp_research_decision",
         result=decision,
@@ -641,6 +662,8 @@ async def _apply_decision(
         },
     )
 
+    if bound_active_org_changed():
+        return _workspace_changed_result()
     applied = False
     updated: IcpResult | None = None
     if decision == "revise" and mode == "act":
@@ -654,7 +677,13 @@ async def _apply_decision(
         # line (heylead-api#5380): until the owner answers, nothing starts.
         from .icp_hold import held_reply_summary, record_icp_hold
 
-        await record_icp_hold(icp_id, reason=reason, mode=mode, **({"kind": hold_kind} if hold_kind else {}))
+        await record_icp_hold(
+            icp_id, reason=reason, mode=mode,
+            **({"workspace_changed": bound_active_org_changed} if active_org_is_bound() else {}),
+            **({"kind": hold_kind} if hold_kind else {}),
+        )
+        if bound_active_org_changed():
+            return _workspace_changed_result()
         if mode == "act":
             summary = held_reply_summary(reason)
         else:
@@ -693,5 +722,10 @@ async def _persist_revise(
             await _enrich_result(result)
         except Exception as e:
             logger.debug("ICP research enrich failed: %s", e)
-    await run_db(update_icp, icp_id, icp_json=icp_result_to_json(result))
+    def save_revision_in_workspace():
+        if bound_active_org_changed():
+            raise ValueError("The selected workspace changed during ICP research")
+        return update_icp(icp_id, icp_json=icp_result_to_json(result))
+
+    await run_db(save_revision_in_workspace)
     return result

@@ -47,6 +47,9 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.551 (2026-12-02)
+- Fix: use typed hosted ICP candidate decisions
+
 ## v0.10.550 (2026-12-02)
 - Fix: preserve hosted ICP targeting data across workspace changes
 - Fix: retain hosted ICP receipts through ambiguous saves and mirror failures

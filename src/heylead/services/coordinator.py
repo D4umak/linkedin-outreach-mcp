@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -146,14 +147,16 @@ async def after_sibling_loop(
     decision: str,
     reason: str,
     config: dict[str, Any] | None = None,
+    workspace_changed: Callable[[], bool] | None = None,
 ) -> None:
-    await run_db(
-        record_agent_beat,
-        agent=agent,
-        campaign_id=campaign_id,
-        decision=decision,
-        reason=reason,
-    )
+    def record_in_workspace():
+        if workspace_changed is not None and workspace_changed():
+            return
+        record_agent_beat(agent=agent, campaign_id=campaign_id, decision=decision, reason=reason)
+
+    await run_db(record_in_workspace)
+    if workspace_changed is not None and workspace_changed():
+        return
     try:
         await maybe_run_coordinator(
             campaign_id,

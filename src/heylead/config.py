@@ -564,7 +564,7 @@ def set_backend_jwt(jwt_token: str) -> None:
     secret_store.set_secret("backend_jwt", jwt_token)
 
 
-_bound_active_org: ContextVar[str | None] = ContextVar("bound_active_org", default=None)
+_bound_active_org: ContextVar[tuple[str, tuple[str, str]] | None] = ContextVar("bound_active_org", default=None)
 
 
 def scoped_active_org(function):
@@ -580,9 +580,26 @@ def scoped_active_org(function):
     return run
 
 
-def bind_active_org(org_id: str) -> None:
-    """Bind scoped reads and headers to this invocation's authorized workspace."""
-    _bound_active_org.set(org_id)
+def bind_active_org(org_id: str, *, selection: tuple[str, str] | None = None) -> None:
+    """Bind reads and headers to this invocation's authorized workspace."""
+    _bound_active_org.set((org_id, selection if selection is not None else get_active_org_selection()))
+
+
+def get_current_bound_active_org() -> str:
+    """Workspace for a paid decision only while the captured selection is current."""
+    scope = _bound_active_org.get()
+    if scope is None or scope[1] != get_active_org_selection():
+        return ""
+    return scope[0]
+
+
+def active_org_is_bound() -> bool:
+    return _bound_active_org.get() is not None
+
+
+def bound_active_org_changed() -> bool:
+    scope = _bound_active_org.get()
+    return scope is not None and scope[1] != get_active_org_selection()
 
 
 def get_active_org_selection() -> tuple[str, str]:
@@ -593,7 +610,8 @@ def get_active_org_selection() -> tuple[str, str]:
 
 def get_active_org_id() -> str:
     """Return the selected hosted organization id, or empty."""
-    return _bound_active_org.get() or get_active_org_selection()[0]
+    scope = _bound_active_org.get()
+    return scope[0] if scope is not None else get_active_org_selection()[0]
 
 
 def set_active_org_id(org_id: str) -> None:

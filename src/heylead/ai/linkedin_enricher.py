@@ -497,27 +497,33 @@ async def _filter_candidates_with_llm(
             })
             temperature = get_prompt_temperature("filter_candidates")
 
-            # Try local LLM first; if no key, route through backend
-            raw = await _llm_generate(
+            # Preserve local model behavior, with a typed hosted fallback
+            # only when no local key is available or local generation raises.
+            decision = await _llm_generate(
                 prompt,
                 system="You validate LinkedIn search parameters. Output ONLY JSON.",
                 temperature=temperature,
                 max_tokens=200,
+                field_name=field_name,
+                original=original,
+                icp_name=icp_name or "Unknown ICP",
+                candidates=valid,
             )
 
-            if raw:
-                result = parse_json(raw, fallback=None)
-                keep_codes = result.get("param_codes", [])
-                if isinstance(keep_codes, list) and all(isinstance(c, str) for c in keep_codes):
-                    kept = [c for c in valid if c["code"] in set(keep_codes)]
-                    if kept:
-                        logger.info(
-                            f"LLM filtered {field_name}/{original}: "
-                            f"{len(valid)} → {len(kept)} candidates"
-                        )
-                        return _dedupe_by_code(kept)
-                    # LLM returned empty — fall through to heuristic
-                    logger.debug(f"LLM returned no matches for {field_name}/{original}")
+            if isinstance(decision, list):
+                keep_codes = decision
+            elif decision:
+                result = parse_json(decision, fallback=None)
+                keep_codes = result.get("param_codes") if isinstance(result, dict) else None
+            else:
+                keep_codes = None
+
+            if isinstance(keep_codes, list) and all(isinstance(code, str) for code in keep_codes):
+                selected = set(keep_codes)
+                kept = [c for c in valid if c["code"] in selected]
+                if kept:
+                    logger.info(f"LLM filtered {field_name}/{original}: {len(valid)} → {len(kept)} candidates")
+                    return kept
         except Exception as e:
             # Swallowed on purpose, and NOT reported as a lookup failure: the
             # candidate list is intact, only the tie-breaker is gone, and the
@@ -535,20 +541,19 @@ async def _llm_generate(
     system: str = "",
     temperature: float = 0.0,
     max_tokens: int = 200,
-) -> str | None:
-    """Generate LLM response via local key or backend proxy.
+    *,
+    field_name: str,
+    original: str,
+    icp_name: str,
+    candidates: list[dict[str, str]],
+) -> str | list[str] | None:
+    """Apply the existing local model or the typed hosted ambiguity decision."""
+    from ..config import get_current_bound_active_org, has_local_llm_key, is_backend_mode
 
-    Returns None if neither is available.
-    """
-    from ..config import has_local_llm_key, is_backend_mode
-
-    # 1. Try local LLM key. A local failure falls THROUGH to the backend proxy
-    # rather than propagating: the proxy is exactly the second provider the
-    # "All LLM providers failed" error claims not to have, and it was
-    # unreachable for anyone with a key configured — a rate-limited Gemini key
-    # made enrichment strictly worse than no key at all.
+    workspace_id = get_current_bound_active_org() if is_backend_mode() else ""
     if has_local_llm_key():
         from .llm import LLMClient
+
         client = LLMClient()
         try:
             return await client.generate(
@@ -556,27 +561,22 @@ async def _llm_generate(
                 max_tokens=max_tokens, tier=LLM_TIER_FAST,
             )
         except Exception as e:
-            logger.warning(
-                f"Local LLM failed ({e}); falling back to backend proxy"
-            )
+            logger.warning(f"Local LLM failed ({e}); falling back to the hosted decision")
 
-    # 2. Route through backend proxy
-    if is_backend_mode():
-        try:
-            from ..linkedin import get_linkedin_client
-            from ..linkedin.backend_client import BackendClient
+    if workspace_id and is_backend_mode() and get_current_bound_active_org() == workspace_id:
+        from ..linkedin import get_linkedin_client
+        from ..linkedin.backend_client import BackendClient
+        from ..services.icp_candidate_filter import select_hosted_candidate_codes
 
-            client = get_linkedin_client()
-            if isinstance(client, BackendClient):
-                try:
-                    result = await client.filter_candidates(prompt)
-                    return result
-                finally:
-                    await client.close()
-        except Exception as e:
-            logger.debug(f"Backend LLM proxy for filter_candidates failed: {e}")
-            return None
-
+        client = get_linkedin_client()
+        if isinstance(client, BackendClient):
+            try:
+                return await select_hosted_candidate_codes(
+                    client, workspace_id=workspace_id, field=field_name,
+                    label=original, icp_name=icp_name, candidates=candidates,
+                )
+            finally:
+                await client.close()
     return None
 
 

@@ -5013,33 +5013,6 @@ class BackendClient:
         except Exception as e:
             return {"success": False, "error": f"Backend request failed: {e}"}
 
-    # ── Filter Candidates (LLM proxy for enrichment) ──
-
-    async def filter_candidates(self, prompt: str) -> str | None:
-        """Run a filter_candidates prompt through the backend LLM proxy.
-
-        Used by linkedin_enricher when no local LLM key is available.
-        Returns raw LLM response text (JSON) or None on failure.
-        """
-        url = f"{self.base_url}/api/v1/llm/filter-candidates"
-        payload = {"prompt": prompt}
-        try:
-            resp = await self._post(url, json=payload, headers=self._headers())
-        except (httpx.ConnectError, httpx.TimeoutException) as e:
-            logger.debug(f"filter_candidates connection error: {e}")
-            return None
-        if resp.status_code == 503:
-            logger.debug("Backend GEMINI_API_KEY not configured — filter_candidates unavailable")
-            return None
-        if resp.status_code == 401:
-            logger.debug("Backend JWT expired for filter_candidates")
-            return None
-        if resp.status_code != 200:
-            logger.debug(f"filter_candidates failed: HTTP {resp.status_code}")
-            return None
-        data = _ensure_dict(resp.json())
-        return data.get("text") or None
-
     # ── News Search Proxy ──
 
     async def search_news(
