@@ -160,11 +160,18 @@ def compute_icp_match(
             )
             for one in candidates
         ]
-        return max(scored, key=lambda row: float(row["icp_match_score"]))
+        index = max(range(len(scored)), key=lambda i: float(scored[i]["icp_match_score"]))
+        result = scored[index]
+        if result["icp_provenance"]["state"] == "scored":
+            result["icp_provenance"]["candidate_count"] = len(candidates)
+            result["icp_provenance"]["winner"]["index"] = index
+        return result
     icp = candidates[0] if candidates else None
     if not icp:
         # No ICP data — return neutral score
-        return {"icp_match_score": UNKNOWN_SCORE, "breakdown": {}}
+        return {"icp_match_score": UNKNOWN_SCORE, "breakdown": {},
+                "icp_provenance": {"v": 1, "state": "unscored",
+                                   "reason": "no_segments", "candidate_count": 0}}
 
     title_score = _score_title_match(contact.get("title", ""), icp, contact)
     industry_score = _score_industry_match(contact, icp, campaign_icp_json)
@@ -255,6 +262,13 @@ def compute_icp_match(
         result = {"icp_match_score": icp_match, "breakdown": breakdown}
     if title_only:
         result["title_only"] = True
+    raw_name = icp.get("name")
+    name = raw_name.strip()[:120] if isinstance(raw_name, str) else ""
+    if name.casefold() in {"", "unknown", "unclassified", "not recorded"}:
+        name = ""
+    result["icp_provenance"] = {
+        "v": 1, "state": "scored", "candidate_count": 1,
+        "winner": {"name": name, "index": 0, "score": float(result["icp_match_score"])}}
     return result
 
 
@@ -521,6 +535,7 @@ def _segment_to_icp(seg: dict[str, Any]) -> dict[str, Any]:
         keywords = []
 
     return {
+        "name": seg.get("name"),
         "job_titles": {"include": titles, "exclude": []},
         "industries": {"include": industries, "exclude": []},
         "seniority": {"include": seniority, "exclude": []},

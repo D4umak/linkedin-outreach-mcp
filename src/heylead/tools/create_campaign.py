@@ -1507,14 +1507,15 @@ def attach_fit_and_why(
     from ..services.enrolment_why import enrolment_why
     from ..services.icp_match_scorer import compute_icp_match
 
-    segment_name = _first_segment_name(icp_json)
     caps: dict[int, str] = {}
     for prospect in prospects:
         result = compute_icp_match(prospect, icp_json)
         prospect["fit_score"] = result["icp_match_score"]
         prospect["why"] = enrolment_why(
-            prospect, result.get("breakdown") or {}, segment_name,
+            prospect, result.get("breakdown") or {},
+            (result.get("icp_provenance", {}).get("winner") or {}).get("name", ""),
         )
+        prospect["why"]["icp_provenance"] = result["icp_provenance"]
         if result.get("seniority_miss"):
             caps[id(prospect)] = "seniority_miss"
         elif result.get("title_only"):
@@ -1567,22 +1568,6 @@ def format_no_fit_reply(
         "would show to the ICP, or name people with people=.",
     ]
     return "\n".join(lines)
-
-
-def _first_segment_name(icp_json: str | dict | None) -> str:
-    """The persona compute_icp_match scores against (persona 1), by name."""
-    data: object = icp_json
-    if isinstance(data, str):
-        try:
-            data = json.loads(data)
-        except (json.JSONDecodeError, TypeError):
-            return ""
-    if not isinstance(data, dict):
-        return ""
-    segments = data.get("segments")
-    if isinstance(segments, list) and segments and isinstance(segments[0], dict):
-        return str(segments[0].get("name") or "").strip()
-    return str(data.get("name") or "").strip()
 
 
 async def _research_campaign_competitors(

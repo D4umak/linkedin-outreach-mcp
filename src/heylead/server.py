@@ -47,6 +47,9 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.547 (2026-12-02)
+- Fix: retain the selected persona in client prospect fit
+
 ## v0.10.546 (2026-12-02)
 - Fix: cut a ready client release before reporting
 - Fix: keep unreadable experiment readings from passing
