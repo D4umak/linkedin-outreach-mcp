@@ -320,14 +320,6 @@ def post_video_needs_text() -> str:
     )
 
 
-def post_video_needs_cloud() -> str:
-    """A laptop (self-hosted) account: video goes only through the cloud."""
-    return (
-        "Nothing was posted. A video is posted from the HeyLead cloud, and this "
-        "computer is not connected to one. Run setup_profile to connect it, then ask again."
-    )
-
-
 def post_still_drafting() -> str:
     """The cloud saved the post but has not written its words yet."""
     return (

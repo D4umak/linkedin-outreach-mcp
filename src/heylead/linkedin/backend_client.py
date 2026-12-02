@@ -5692,21 +5692,6 @@ class BackendClient:
             logger.warning("list_comment_drafts failed: %s", e)
             return []
 
-    async def approve_comment_draft(self, draft_id: str, text: str = "") -> dict[str, Any]:
-        """Send one drafted reply. The only call in this feature that posts.
-
-        *text* replaces the draft, so approving an edit is the same action as
-        approving what was generated.
-        """
-        url = f"{self.base_url}/api/v1/comment-drafts/{draft_id}/approve"
-        try:
-            resp = await self._post(url, json={"text": text} if text else {},
-                                    headers=self._headers())
-            resp.raise_for_status()
-            return _ensure_dict(resp.json())
-        except (httpx.ConnectError, httpx.TimeoutException) as e:
-            raise _wrap_connection_error(e, self.base_url) from e
-
     async def discard_comment_draft(self, draft_id: str) -> dict[str, Any]:
         """Throw a draft away without sending it."""
         url = f"{self.base_url}/api/v1/comment-drafts/{draft_id}/discard"

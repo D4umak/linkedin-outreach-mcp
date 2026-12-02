@@ -462,8 +462,6 @@ async def run_inbox(
             return await _reply_conversation(client, account_id, chat_id, name, text)
         elif action == "comment_drafts":
             return await _list_comment_drafts(client)
-        elif action == "approve_draft":
-            return await _approve_comment_draft(client, chat_id, text)
         elif action == "discard_draft":
             return await _discard_comment_draft(client, chat_id)
         else:
@@ -571,16 +569,6 @@ async def reply_in_cloud(client: Any, chat_id: str, name: str, text: str) -> str
         )
     detail = body.get("detail")
     return hosted_writes.reply_failed(detail if isinstance(detail, str) else "")
-
-
-async def _approve_comment_draft(client: Any, draft_id: str, text: str) -> str:
-    if not draft_id:
-        return "Which draft? Pass chat_id with the draft id from comment_drafts."
-    ensure_laptop_may_write("approve_comment_draft")
-    result = await client.approve_comment_draft(draft_id, text=text)
-    if result.get("success"):
-        return "Reply sent."
-    return f"Could not send: {result.get('error') or 'unknown error'}"
 
 
 async def _discard_comment_draft(client: Any, draft_id: str) -> str:

@@ -71,8 +71,6 @@ async def run_create_post(
             return hosted_writes.post_photo_and_video()
         if not text:
             return hosted_writes.post_video_needs_text()
-        if not laptop_writes_refused():
-            return hosted_writes.post_video_needs_cloud()
     if text:
         refused = _refuse_text(text)
         if refused:

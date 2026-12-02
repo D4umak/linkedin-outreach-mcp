@@ -47,6 +47,18 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.546 (2026-12-02)
+- Fix: cut a ready client release before reporting
+- Fix: keep unreadable experiment readings from passing
+- Fix: wake only opted-in dreamapp-web PRs; DreamApp's own PRs get no comments (api #8549)
+- New: dreamapp-web under the merge queue and the shepherd (api #8549)
+- wip(shepherd): serve dreamapp-web with its owner's token, master base, no CI; night fixer skips it (api #8549)
+- wip(queue): dreamapp-web under the merge queue: master base, no CI (api #8549)
+- Fix: count public_release.py's GitHub calls and run it from scripts/ (api #8396)
+- New: public releases made through the API, not the public repo's Actions (api #8396)
+- Revert "feat(release): public releases made through the API, not the public repo's Actions (api #8396)"
+- New: public releases made through the API, not the public repo's Actions (api #8396)
+
 ## v0.10.545 (2026-11-30)
 - Fix: synchronize job title cleaning logic with api (api #8358)
 - New: home_reading_8339.py, the reader of api #8339's metric (slice 2)
