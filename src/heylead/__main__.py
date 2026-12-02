@@ -42,6 +42,7 @@ usage: heylead [--transport stdio|sse|streamable-http] [--host H] [--port P]
        heylead config telemetry on|off|status
        heylead config get <setting> | config set <setting> <value>
        heylead api get /api/v1/<path>
+       heylead voice save|status|remove linkedin|email|telegram
        heylead secrets status | set <name> | clean [--yes]
        heylead daemon [--install [--load] | --uninstall | --status]
 
@@ -133,6 +134,10 @@ def main() -> None:
     elif cmd == "api":
         from .cli import secrets_cli
         sys.exit(secrets_cli.main_api(args[1:]))
+
+    elif cmd == "voice":
+        from .cli import voice_cli
+        sys.exit(voice_cli.main(args[1:]))
 
     elif cmd == "secrets":
         from .cli import secrets_cli

@@ -429,6 +429,9 @@ async def run_send_inmail(campaign_id: str = "", outreach_id: str = "") -> str:
 
         sender_profile = await adb.get_setting("profile", {}) or {}
         voice_signature = await adb.get_setting("voice_signature", {}) or {}
+        from ..services.sender_channel_voice import for_local_model
+
+        voice_signature = await for_local_model(voice_signature, "linkedin", account_id)
 
         body_max = INMAIL_BODY_MAX
 

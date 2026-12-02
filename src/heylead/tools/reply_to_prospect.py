@@ -800,6 +800,9 @@ async def run_reply_to_prospect(
     if not sender_profile:
         sender_profile = await run_db(get_setting, "profile", {})
     voice_signature = await run_db(get_setting, "voice_signature", {})
+    from ..services.sender_channel_voice import for_local_model
+
+    voice_signature = await for_local_model(voice_signature, "linkedin", account_id)
 
     if campaign:
         campaign_config = json.loads(campaign.get("config_json") or "{}")

@@ -714,6 +714,9 @@ async def _execute_post_action(action: dict[str, Any], action_id: str, account_i
 
     profile = await run_db(get_setting, "profile", {})
     voice = await run_db(get_setting, "voice_signature", {})
+    from ..services.sender_channel_voice import for_local_model
+
+    voice = await for_local_model(voice, "linkedin", account_id)
 
     name = profile.get("name", "")
     title = profile.get("title", "")
@@ -1037,6 +1040,9 @@ async def _execute_engagement_action(
 
     profile = await run_db(get_setting, "profile", {})
     voice = await run_db(get_setting, "voice_signature", {})
+    from ..services.sender_channel_voice import for_local_model
+
+    voice = await for_local_model(voice, "linkedin", account_id)
     expertise = await run_db(get_setting, "expertise_map", {})
 
     # Derive search keywords from user's expertise and industry

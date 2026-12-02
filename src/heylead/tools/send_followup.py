@@ -547,6 +547,10 @@ async def run_send_followup(
     if not sender_profile:
         sender_profile = await db.get_setting("profile", {})
     voice_signature = await db.get_setting("voice_signature", {})
+    from ..services.sender_channel_voice import for_local_model
+
+    base_voice_signature = voice_signature
+    voice_signature = await for_local_model(voice_signature, "linkedin", account_id)
     campaign_config = json.loads(campaign.get("config_json") or "{}")
     icp_data = json.loads(campaign.get("icp_json") or "{}")
 
@@ -885,7 +889,7 @@ async def run_send_followup(
             result = await _send_email_followup(
                 client, account_id, outreach_id, candidate,
                 prospect_name, role_str, message, followup_count,
-                max_followups, voice_signature, reasoning, memory_entry,
+                max_followups, base_voice_signature, reasoning, memory_entry,
             )
         except Exception as e:
             # The claim must not survive an exception: nothing else moves the
@@ -1125,6 +1129,7 @@ async def _send_email_followup(
 ) -> str:
     """Send a follow-up via email channel."""
     from ..ai.email_generator import generate_email_followup
+    from ..services.sender_channel_voice import for_local_model
     from ..services.channel_selector import _extract_email
     from ..services.unipile_email import (
         confirm_email_in_sent,
@@ -1170,6 +1175,7 @@ async def _send_email_followup(
             break
 
     sender_profile = await db.get_setting("profile", {})
+    voice_signature = await for_local_model(voice_signature, "email", email_account_id)
     try:
         email_result = await generate_email_followup(
             prospect={"name": prospect_name, **candidate},

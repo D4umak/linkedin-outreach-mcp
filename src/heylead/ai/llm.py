@@ -394,7 +394,10 @@ class LLMClient:
             )
             data = _loads_defensively(raw)
             if data is None:
-                raise LLMError(f"Expected JSON matching the schema, got: {raw[:200]!r}")
+                from ..services.sender_channel_voice import PRIVATE_STYLE_LABEL
+
+                detail = "" if PRIVATE_STYLE_LABEL in prompt or PRIVATE_STYLE_LABEL in system else f", got: {raw[:200]!r}"
+                raise LLMError(f"Expected JSON matching the schema{detail}")
             missing = [k for k in schema.get("required", []) if k not in data]
             if missing:
                 raise LLMError(f"JSON response is missing required key(s): {missing}")

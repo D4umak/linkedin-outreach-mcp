@@ -47,6 +47,9 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.548 (2026-12-02)
+- Checkpoint private voice CLI and client writers for #8631
+
 ## v0.10.547 (2026-12-02)
 - Fix: retain the selected persona in client prospect fit
 

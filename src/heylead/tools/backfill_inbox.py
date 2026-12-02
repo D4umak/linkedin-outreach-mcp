@@ -133,6 +133,9 @@ async def _send_classified_signals(
     logger.info("send_classified_signals: %d classified signals loaded", len(classified_signals))
 
     voice = await run_db(get_setting, "voice_signature", {})
+    from ..services.sender_channel_voice import for_local_model
+
+    voice = await for_local_model(voice, "linkedin", account_id)
     lines = [f"**Processing {len(classified_signals)} classified signals**\n"]
     sent = 0
     skipped = 0
@@ -708,6 +711,9 @@ async def _backfill(
     logger.info("Phase 5: sending discovery DMs for %d classified conversations", len(classified))
 
     voice = await run_db(get_setting, "voice_signature", {})
+    from ..services.sender_channel_voice import for_local_model
+
+    voice = await for_local_model(voice, "linkedin", account_id)
     sent = 0
     skipped = 0
     errors = 0
