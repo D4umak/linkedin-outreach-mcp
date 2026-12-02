@@ -10,22 +10,27 @@ from __future__ import annotations
 from .. import facts
 from ..services.campaign_naming import cut_at_word
 
+import hashlib
 import json
 import logging
 from typing import Any
 
 from ..ai.icp_generator_v2 import generate_icp_v2
 from ..ai.icp_schemas import IcpResult, SingleIcp, icp_result_from_dict, icp_result_to_json
-from ..config import apply_free_monthly_caps, is_backend_mode
+from ..config import apply_free_monthly_caps, get_active_org_id, has_local_llm_key, is_backend_mode
 from ..constants import (
     FREE_MAX_ICP_V2_GENERATIONS,
     TIER_PRO,
 )
 from ..db.queries import (
+    finish_standalone_icp_request,
+    get_icp,
     get_monthly_usage,
     get_setting,
     increment_usage,
     list_icps,
+    mirror_standalone_icp,
+    pending_standalone_icp_request,
     save_icp,
 )
 from ..formatter import stars
@@ -71,6 +76,8 @@ async def generate_icp_result_for_campaign(
     user_context: dict[str, Any] | None = None,
     decision_makers_only: bool = True,
     goal: str = "sell",
+    *,
+    research_competitors: bool = True,
 ) -> IcpResult:
     """Generate an ICP (IcpResult) for use in campaign creation. No persist, no formatting.
 
@@ -86,8 +93,6 @@ async def generate_icp_result_for_campaign(
         company_context
         and (company_context.strip().startswith("http") or len(company_context) > 200)
     )
-    from ..services.profile_signals import attach_signals_to_icp_result
-
     if use_pipeline and is_backend_mode():
         from ..linkedin import get_linkedin_client
         from ..linkedin.backend_client import BackendClient
@@ -129,6 +134,20 @@ async def generate_icp_result_for_campaign(
             user_profile=ctx,
             goal=goal,
         )
+    return await _normalize_icp_result(
+        result, target_description=target_description, company_context=company_context,
+        ctx=ctx, decision_makers_only=decision_makers_only, goal=goal,
+        hosted_competitors=not research_competitors,
+    )
+
+
+async def _normalize_icp_result(
+    result: IcpResult, *, target_description: str, company_context: str, ctx: dict,
+    decision_makers_only: bool, goal: str, hosted_competitors: bool = False,
+) -> IcpResult:
+    from .. import goals
+    from ..services.profile_signals import attach_signals_to_icp_result
+
     # Whatever route produced the personas — backend RAG, the local pipeline
     # or generate_icp_v2 — the stored seniority is canonical, and by default
     # names only levels that hold budget authority. A prompt is a request; this
@@ -160,6 +179,8 @@ async def generate_icp_result_for_campaign(
         goal_key=goal,
     )
     result.source_info = {**(result.source_info or {}), "goal_match": verdict.to_dict()}
+    if hosted_competitors:
+        return result
     try:
         from ..services.competitor_research import attach_competitors_to_icp, offer_text
         # Researched from what is sold, for a sale only; the sender's company
@@ -231,6 +252,11 @@ async def run_generate_icp(
     from ..services.sender_context import sender_context
     user_context = await sender_context()
 
+    if is_backend_mode() and not has_local_llm_key():
+        return await _run_hosted_standalone_icp(
+            target_description, company_context, focus_query, user_context, decision_makers_only, goal_key,
+        )
+
     # ── Step 3: Generate ICP ──
     try:
         result = await generate_icp_result_for_campaign(
@@ -266,22 +292,7 @@ async def run_generate_icp(
     # Track usage
     await run_db(increment_usage, "icps_generated")
 
-    # ── Step 5: Auto-create signal watchlists from ICP keywords ──
-    watchlist_info = ""
-    try:
-        from ..services.signal_service import create_watchlists_from_icp
-        icp_json_str = icp_result_to_json(result)
-        # Sync DB helper (lists + inserts watchlists) — must not run on the
-        # event loop thread, where get_db() raises.
-        wl_ids = await run_db(
-            create_watchlists_from_icp,
-            icp_json=icp_json_str,
-            icp_name=result.campaign_name or cut_at_word(target_description, 40),
-        )
-        if wl_ids:
-            watchlist_info = f"\n\nSignal monitoring: Created {count_noun(len(wl_ids), 'watchlist')} from ICP keywords. The scheduler will monitor LinkedIn posts for these terms."
-    except Exception as e:
-        logger.debug("Auto-watchlist creation failed: %s", e)
+    watchlist_info = await _create_icp_watchlists(result, target_description)
 
     # The research agent may replace `result`; keep the audit it carried.
     goal_match = dict((result.source_info or {}).get("goal_match") or {})
@@ -299,12 +310,7 @@ async def run_generate_icp(
 
     # ── Step 7: Format output ──
     output = _format_icp_output(result, icp_id, target_description)
-    if goal_match:
-        from ..ai.goal_match import coerce_verdict, format_verdict
-
-        output += "\n\n" + format_verdict(
-            coerce_verdict(goal_match, source=str(goal_match.get("source") or "backend"))
-        )
+    output += _format_icp_goal_match(goal_match)
     if watchlist_info:
         output += watchlist_info
     if research_note:
@@ -314,15 +320,192 @@ async def run_generate_icp(
     return output
 
 
+_HOSTED_RESEARCH_LINES = {
+    "queued": "ICP research is queued.",
+    "admission_pending": "Research admission is pending. Retry with the same details to check it.",
+    "running": "ICP research is running.",
+    "off": "ICP research is off for this workspace.",
+    "busy": "Research wasn’t queued for this ICP. Another ICP already has a research job.",
+    "unavailable": "Research status is unavailable.",
+    "failed": "Research didn’t finish. Your ICP is unchanged.",
+    "superseded": "Research was skipped after the ICP changed.",
+    "unchanged": "Research finished. Your ICP is unchanged.",
+    "recommended": "Research suggested changes. Your ICP is unchanged in observe mode.",
+    "approval_required": "Research suggested a revision for approval.",
+    "held": "ICP research held this target.",
+    "applied": "ICP research revised the saved target.",
+}
+
+
+async def _create_icp_watchlists(result: IcpResult, target_description: str) -> str:
+    watchlist_info = ""
+    try:
+        from ..services.signal_service import create_watchlists_from_icp
+        icp_json_str = icp_result_to_json(result)
+        # Sync DB helper (lists + inserts watchlists) — must not run on the
+        # event loop thread, where get_db() raises.
+        wl_ids = await run_db(
+            create_watchlists_from_icp,
+            icp_json=icp_json_str,
+            icp_name=result.campaign_name or cut_at_word(target_description, 40),
+        )
+        if wl_ids:
+            watchlist_info = f"\n\nSignal monitoring: Created {count_noun(len(wl_ids), 'watchlist')} from ICP keywords. The scheduler will monitor LinkedIn posts for these terms."
+    except Exception as e:
+        logger.debug("Auto-watchlist creation failed: %s", e)
+    return watchlist_info
+
+
+
+def _format_icp_goal_match(goal_match: dict) -> str:
+    if not goal_match:
+        return ""
+    from ..ai.goal_match import coerce_verdict, format_verdict
+
+    return "\n\n" + format_verdict(coerce_verdict(goal_match, source=str(goal_match.get("source") or "backend")))
+
+
+async def _post_standalone_icp(client, org_id: str, route: str, payload: dict[str, Any]) -> tuple[int, dict]:
+    headers = {**client._headers(), "X-Org-Id": org_id}
+    response = await client._post(f"{client.base_url}/api/v1{route}", json=payload, headers=headers)
+    return client._cloud_answer(response)
+
+
+async def _run_hosted_standalone_icp(
+    target_description: str, company_context: str, focus_query: str, user_context: dict[str, Any],
+    decision_makers_only: bool, goal: str,
+) -> str:
+    from ..linkedin import get_linkedin_client
+    from ..linkedin.backend_client import BackendClient
+    from ..linkedin.unipile import UnipileAuthError
+
+    org_id = get_active_org_id()
+    if not org_id:
+        return "Select a workspace with organization(action='switch') before generating a hosted ICP."
+    use_rag = bool(company_context and (company_context.strip().startswith("http") or len(company_context) > 200))
+    route = "/llm/generate-icp-rag" if use_rag else "/llm/generate-icp"
+    inputs = {
+        "target_description": target_description, "company_context": company_context,
+        "user_context": user_context, "decision_makers_only": decision_makers_only, "goal": goal,
+    }
+    if use_rag:
+        inputs["focus_query"] = focus_query
+    fingerprint = hashlib.sha256(json.dumps([route, inputs], sort_keys=True).encode()).hexdigest()
+    operation_id = await run_db(pending_standalone_icp_request, org_id, fingerprint)
+    client = None
+    try:
+        client = get_linkedin_client()
+        if not isinstance(client, BackendClient):
+            return "Sign in to HeyLead before generating a hosted ICP."
+        status, response = await _post_standalone_icp(client, org_id, route, {**inputs, "operation_id": operation_id})
+        state = response.get("standalone") or {}
+        if status != 200:
+            return "HeyLead couldn’t generate an ICP right now. Try again later."
+        if state.get("state") == "generating":
+            return "ICP generation is still running. Retry with the same details to check its result."
+        raw_icp = response.get("icp") or {}
+        result = icp_result_from_dict(raw_icp)
+        if not result.icps:
+            if state.get("state") == "generated":
+                await run_db(finish_standalone_icp_request, org_id, fingerprint, operation_id)
+                return "Could not generate any ICPs meeting the confidence threshold. Try a more specific target."
+            return "HeyLead couldn’t read the hosted ICP result right now. Try again later."
+
+        if state.get("state") == "generated":
+            result = await _normalize_icp_result(
+                result, target_description=target_description, company_context=company_context, ctx=user_context,
+                decision_makers_only=decision_makers_only, goal=goal, hosted_competitors=True,
+            )
+            if get_active_org_id() != org_id:
+                return "The workspace changed before HeyLead could save the ICP. Retry in the original workspace."
+            normalized = json.loads(icp_result_to_json(result))
+            normalized["icps"] = [
+                {
+                    **original,
+                    **persona,
+                    "id": original["id"],
+                    "confidence_version": original.get("confidence_version", persona["confidence_version"]),
+                }
+                for original, persona in zip(raw_icp["icps"], normalized["icps"], strict=True)
+            ]
+            status, response = await _post_standalone_icp(client, org_id, "/llm/standalone-icp/finalize", {
+                "operation_id": operation_id, "attempt": state.get("attempt"),
+                "icp": {**raw_icp, **normalized},
+            })
+            state = response.get("standalone") or {}
+            if status != 200 or state.get("state") != "saved":
+                return (_format_icp_output(result, "", target_description)
+                        + "\n\nHeyLead couldn’t confirm the save. Retry with the same details.")
+            raw_icp = response.get("icp") or {}
+            result = icp_result_from_dict(raw_icp)
+        if state.get("state") != "saved" or not result.icps:
+            return "HeyLead couldn’t read the saved hosted ICP right now. Try again later."
+    except UnipileAuthError:
+        from ..hosted_writes import not_signed_in_reply
+
+        return not_signed_in_reply("HeyLead couldn’t verify the hosted ICP request")
+    except Exception:
+        logger.warning("Hosted standalone ICP request did not finish", exc_info=True)
+        return "HeyLead couldn’t finish the hosted ICP request. Retry with the same details."
+    finally:
+        if client is not None:
+            await client.close()
+
+    observed_research = state.get("research_state")
+    research_state = observed_research if isinstance(observed_research, str) else "unavailable"
+    research = _HOSTED_RESEARCH_LINES.get(research_state, _HOSTED_RESEARCH_LINES["unavailable"])
+    icp_id = state.get("saved_icp_id")
+    revision = state.get("revision")
+    if not isinstance(icp_id, str) or not icp_id or type(revision) is not int:
+        return "HeyLead couldn’t read the saved hosted ICP right now. Try again later."
+    if get_active_org_id() != org_id:
+        return "Your ICP was saved in the original workspace. Switch back to use it."
+    try:
+        mirrored = await run_db(
+            mirror_standalone_icp, org_id, icp_id, revision,
+            name=result.campaign_name or cut_at_word(target_description, 40),
+            icp_json=json.dumps(raw_icp), target_desc=target_description,
+            source_url=company_context if company_context.startswith("http") else "",
+            confidence=max(icp.overall_confidence for icp in result.icps),
+        )
+        mirror_row = await run_db(get_icp, icp_id) if mirrored else None
+        if mirror_row is not None:
+            result = icp_result_from_dict(json.loads(mirror_row["icp_json"]))
+            if mirror_row["hosted_revision"] > revision:
+                research = _HOSTED_RESEARCH_LINES["unavailable"]
+    except Exception:
+        logger.warning("Saved hosted ICP is not available in the local mirror", exc_info=True)
+        mirror_row = None
+    if get_active_org_id() != org_id:
+        return "Your ICP was saved in the original workspace. Switch back to use it."
+    if mirror_row is None or not result.icps:
+        return (_format_icp_output(result, "", target_description)
+                + "\n\nYour ICP was saved in the workspace. It isn’t available on this device yet. " + research)
+
+    watchlists = ""
+    if research_state != "admission_pending" and await run_db(
+        finish_standalone_icp_request, org_id, fingerprint, operation_id,
+    ):
+        await run_db(increment_usage, "icps_generated")
+        watchlists = await _create_icp_watchlists(result, target_description)
+    if get_active_org_id() != org_id:
+        return "Your ICP was saved in the original workspace. Switch back to use it."
+    formatted = _format_icp_output(result, icp_id, target_description, show_full_id=True)
+    goal_match = dict((result.source_info or {}).get("goal_match") or {})
+    return formatted + _format_icp_goal_match(goal_match) + watchlists + "\n\n" + research
+
+
 def _format_icp_output(
-    result: IcpResult, icp_id: str, target_description: str,
+    result: IcpResult, icp_id: str, target_description: str, *, show_full_id: bool = False,
 ) -> str:
     """Format the ICP result for MCP tool output."""
     lines = [
         f"ICP Generated: **{result.campaign_name or cut_at_word(target_description, 40)}**",
-        f"ICP ID: `{icp_id[:8]}...`",
-        "",
     ]
+    shown_id = icp_id if show_full_id else f"{icp_id[:8]}..."
+    if icp_id:
+        lines.append(f"ICP ID: `{shown_id}`")
+    lines.append("")
 
     if result.summary:
         lines.append(f"Summary: {result.summary}")
@@ -349,13 +532,17 @@ def _format_icp_output(
         lines.extend(_format_single_icp(i, icp))
         lines.append("")
 
-    lines.extend([
-        "---",
-        "Next steps:",
-        f"  create_campaign(icp_id=\"{icp_id[:8]}...\") to find prospects using this ICP",
-        "  generate_icp with different target to compare segments",
-        "  show_status() to see all saved ICPs",
-    ])
+    if icp_id:
+        campaign_args = f'icp_id="{shown_id}"'
+        if show_full_id:
+            campaign_args = f"target_description={json.dumps(target_description)}, {campaign_args}"
+        lines.extend([
+            "---",
+            "Next steps:",
+            f"  create_campaign({campaign_args}) to find prospects using this ICP",
+            "  generate_icp with different target to compare segments",
+            "  show_status() to see all saved ICPs",
+        ])
 
     return "\n".join(lines)
 

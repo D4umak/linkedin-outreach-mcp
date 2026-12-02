@@ -2048,8 +2048,11 @@ async def _sync_icps_to_cloud() -> None:
     icps = await run_db(queries.list_icps)
     if not icps:
         return
+    hosted_ids = {row["id"] for row in icps if row.get("hosted_org_id")}
     payload = []
     for icp in icps:
+        if icp.get("hosted_org_id"):
+            continue
         raw = icp.get("icp_json") or {}
         if isinstance(raw, str):
             try:
@@ -2070,6 +2073,8 @@ async def _sync_icps_to_cloud() -> None:
             "name": icp.get("name") or "",
             "icp_json": raw,
         })
+    if not payload:
+        return
     async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
         resp = await client.post(
             f"{_base_url()}/api/v1/signals/icps/ingest",
@@ -2094,7 +2099,7 @@ async def _sync_icps_to_cloud() -> None:
             "chunk_text": c.get("text") or "",
         }
         for c in chunks
-        if c.get("text")
+        if c.get("text") and c.get("icp_id") not in hosted_ids
     ]
     if not chunk_payload:
         return

@@ -35,7 +35,7 @@ _DB_RETRY_BACKOFF = 0.1  # seconds, doubles each attempt
 #    dedup read it as "already in a campaign" and never let the person back in.
 # 7: outreaches.chat_id (and headline A/B columns) — a v6 stamp skipped the
 #    ALTER, so planning died with `no such column: o.chat_id`.
-SCHEMA_VERSION = 16  # 16: agent_decisions, agent_decision_outcomes, outreaches.decision_id (heylead-api#1209); 15: messages.prompt_name/prompt_version/model/variant (heylead-api#1210); 14: contacts.why_json (the fit breakdown kept at enrolment); 13: inbound_signals.sent_at (the provider's send time); 12: connections.connected_at/removed_at; 11: outreach_tombstones; 10: agent_commons (beats + notes); 9: contacts.timezone (per-prospect planning windows); 8: versioned outreach sync
+SCHEMA_VERSION = 17  # 17: hosted standalone ICP ownership and pending operation keys; 16: agent_decisions, agent_decision_outcomes, outreaches.decision_id (heylead-api#1209); 15: messages.prompt_name/prompt_version/model/variant (heylead-api#1210); 14: contacts.why_json (the fit breakdown kept at enrolment); 13: inbound_signals.sent_at (the provider's send time); 12: connections.connected_at/removed_at; 11: outreach_tombstones; 10: agent_commons (beats + notes); 9: contacts.timezone (per-prospect planning windows); 8: versioned outreach sync
 
 # Singleton connection — avoids opening multiple connections per process
 # which causes "database is locked" errors with WAL mode.
@@ -231,10 +231,19 @@ CREATE TABLE IF NOT EXISTS icps (
     icp_json    TEXT NOT NULL,      -- full IcpResult serialized as JSON
     target_desc TEXT,               -- original target description
     source_url  TEXT,               -- company URL if provided
+    hosted_org_id TEXT NOT NULL DEFAULT '',
+    hosted_revision INTEGER NOT NULL DEFAULT 0,
     status      TEXT NOT NULL DEFAULT 'active',
     confidence  REAL DEFAULT 0.5,   -- best ICP confidence score
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     updated_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS standalone_icp_pending (
+    org_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    PRIMARY KEY (org_id, fingerprint)
 );
 
 -- ICP data sources (websites, text, KB)
@@ -1106,6 +1115,16 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
     whenever SCHEMA_VERSION moves. Adding one means bumping SCHEMA_VERSION, or
     existing databases never see it.
     """
+    icp_columns = {row[1] for row in conn.execute("PRAGMA table_info(icps)")}
+    if icp_columns and "hosted_org_id" not in icp_columns:
+        conn.execute("ALTER TABLE icps ADD COLUMN hosted_org_id TEXT NOT NULL DEFAULT ''")
+    if icp_columns and "hosted_revision" not in icp_columns:
+        conn.execute("ALTER TABLE icps ADD COLUMN hosted_revision INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS standalone_icp_pending ("
+        "org_id TEXT NOT NULL, fingerprint TEXT NOT NULL, operation_id TEXT NOT NULL, "
+        "PRIMARY KEY (org_id, fingerprint))"
+    )
     # Sprint 2: Add followup_count to outreaches
     try:
         conn.execute("ALTER TABLE outreaches ADD COLUMN followup_count INTEGER NOT NULL DEFAULT 0")

@@ -10,8 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import Any
+from urllib.parse import unquote
 
 from ..ai.sentiment import (
     classify_fast,
@@ -46,7 +48,6 @@ from ..linkedin import (
     get_account_id,
     get_linkedin_client,
 )
-from ..constants import AUTO_REPLY_MAX_AGE_DAYS
 from ..linkedin.circuit_breaker import CircuitBreakerOpen, CollectorCircuitBreaker
 from ..services.inbox_match import index_contacts_for_inbox
 from ..services.waiting_on_you import HOLD, Waiting, render_waiting, who_is_waiting
@@ -310,14 +311,6 @@ async def _revisit_off_page_threads(
     return found
 
 
-def _within_auto_reply_window(msg: dict) -> bool:
-    """Same 14-day bound as queued auto-reply — do not auto-book a stale calendar link."""
-    ts = to_epoch(msg.get("timestamp")) or 0
-    if ts <= 0:
-        # Live inbox can omit a provider ts; a revisit already rejected timestamp=0.
-        return not msg.get("_revisit")
-    return ts >= int(time.time()) - AUTO_REPLY_MAX_AGE_DAYS * 86400
-
 # Sentiment display config
 SENTIMENT_ICONS = {
     "positive": "🔥",
@@ -348,39 +341,6 @@ SENTIMENT_ACTIONS = {
     "out_of_office": "Will follow up when they're back.",
     "opt_out": "Auto-closed. They won't be contacted again.",
 }
-
-
-def _meeting_window(
-    m_date: str,
-    m_time: str,
-    m_tz: str,
-    duration_minutes: int,
-) -> tuple[str, str]:
-    """Build the start/end ISO stamps for an extracted meeting.
-
-    The zone comes from the prospect's own message ("3pm my time"), not from
-    the calendar the event lands in, so it has to be carried on the timestamps
-    themselves — a naive stamp is read as the calendar's default zone and books
-    the meeting hours away. An unrecognised zone falls back to naive stamps,
-    which is what the calendar assumed anyway.
-    """
-    from datetime import datetime, timedelta
-
-    try:
-        start = datetime.fromisoformat(f"{m_date}T{m_time}:00")
-    except (ValueError, TypeError):
-        return f"{m_date}T{m_time}:00", f"{m_date}T{m_time}:00"
-
-    if m_tz:
-        try:
-            from zoneinfo import ZoneInfo
-
-            start = start.replace(tzinfo=ZoneInfo(m_tz))
-        except Exception:
-            logger.warning("Unknown meeting timezone %r — leaving the time naive", m_tz)
-
-    end = start + timedelta(minutes=duration_minutes)
-    return start.isoformat(), end.isoformat()
 
 
 async def _append_inbound_invitations(
@@ -731,6 +691,22 @@ def _answers_our_outreach(
     return msg_ts == 0 or msg_ts > touch
 
 
+_ENCODED_AT = re.compile(r"%(?:25)*40")
+
+
+def _has_action_address(text: str) -> bool:
+    # Action artifacts are optional copies. Keep the original conversation
+    # and omit copies whenever an address marker might be present.
+    decoded = unquote(text)
+    return "@" in decoded or bool(_ENCODED_AT.search(decoded))
+
+
+def _action_excerpt(text: str) -> str:
+    if _has_action_address(text):
+        return "[address omitted]"
+    return text[:200]
+
+
 async def _honor_gated_opt_out(outreach_id: str, name: str, text: str) -> bool:
     """Opt-outs are honored even when the message answers nothing we sent.
 
@@ -749,7 +725,7 @@ async def _honor_gated_opt_out(outreach_id: str, name: str, text: str) -> bool:
     )
     await run_db(
         log_action, "opt_out_detected", outreach_id=outreach_id,
-        details={"text": text[:200], "note": "pre-outreach opt-out"},
+        details={"text": _action_excerpt(text), "note": "pre-outreach opt-out"},
     )
     logger.info("Pre-outreach opt-out honored (outreach=%s)", outreach_id)
     return True
@@ -1426,19 +1402,24 @@ async def run_check_replies() -> str:
         is_seller = bool(seller_flags[i]) if i < len(seller_flags) else False
         calendar_url = calendar_flags[i] if i < len(calendar_flags) else None
         has_calendar = bool(calendar_url)
+        meeting_agreement = (
+            not has_calendar
+            and sentiment in ("positive", "engaged")
+            and detect_meeting_agreement(reply_text)
+        )
 
         # Handle opt-outs
         if sentiment == "opt_out":
             await run_db(update_outreach, contact["outreach_id"], status=STATUS_ON_DETECTION["opt_out"])
             await run_db(log_action, "opt_out_detected", outreach_id=contact["outreach_id"],
-                         details={"text": reply_text[:200]})
+                         details={"text": _action_excerpt(reply_text)})
 
         # Reverse pitch — prospect is selling to us
         elif is_seller:
             await run_db(update_outreach, contact["outreach_id"], status="reverse_pitch")
             await run_db(log_action, "reverse_pitch_detected", outreach_id=contact["outreach_id"],
                          details={
-                             "text": reply_text[:200],
+                             "text": _action_excerpt(reply_text),
                              "seller_type": seller_flags[i].get("seller_type", ""),
                              "confidence": seller_flags[i].get("confidence", 0),
                          })
@@ -1446,16 +1427,16 @@ async def run_check_replies() -> str:
         # Hot lead detection
         elif sentiment == "positive":
             await run_db(update_outreach, contact["outreach_id"], status=STATUS_ON_DETECTION["positive"])
-            details: dict[str, Any] = {"text": reply_text[:200]}
-            if calendar_url:
+            details: dict[str, Any] = {"text": _action_excerpt(reply_text)}
+            if calendar_url and not _has_action_address(calendar_url):
                 details["prospect_calendar_url"] = calendar_url
-                # Store the prospect's inbound calendar URL in the outreach
+                name = str(contact.get("name") or "")
                 await run_db(
                     update_outreach, contact["outreach_id"],
                     next_action=json.dumps({
                         "type": "book_meeting",
                         "prospect_calendar_url": calendar_url,
-                        "prospect_name": contact.get("name", ""),
+                        "prospect_name": "" if _has_action_address(name) else name,
                     }),
                 )
             await run_db(log_action, "hot_lead_detected", outreach_id=contact["outreach_id"],
@@ -1492,263 +1473,26 @@ async def run_check_replies() -> str:
             "conversation_urn": msg.get("conversation_urn", ""),
             "is_seller": is_seller,
             "has_calendar": has_calendar,
+            "meeting_agreement": meeting_agreement,
             "prospect_calendar_url": calendar_url or "",
             "outreach_id": contact.get("outreach_id", ""),
+            "campaign_id": contact.get("campaign_id"),
         })
 
-    # ── Job-search campaigns: never book on the prospect's behalf ──
-    # Replies there are answered by hand, so both booking paths below skip them.
-    # The reply itself is still recorded and surfaced above.
-    job_search_ids: set[str] = set()
-    # Fail closed: if job-search campaigns cannot be identified, book nothing.
+    # Surface job-search meeting replies for the operator to handle by hand.
+    job_search_booking_skipped: set[str] = set()
     job_search_lookup_failed = False
     try:
         from ..services.job_search_guard import job_search_campaign_ids
+
         job_search_ids = await run_db(job_search_campaign_ids)
     except Exception as e:
         job_search_lookup_failed = True
-        logger.warning("Job-search campaign lookup failed, auto-booking skipped: %s", e)
-    job_search_booking_skipped: set[str] = set()
-
-    def _is_job_search_contact(contact: dict) -> bool:
-        if job_search_lookup_failed:
-            return True
-        if (contact.get("campaign_id") or "") in job_search_ids:
-            job_search_booking_skipped.add(contact.get("outreach_id") or contact.get("name", ""))
-            return True
-        return False
-
-    # ── Auto-book meetings when prospect shared calendar link ──
-    auto_booked: list[dict[str, Any]] = []
-    calendar_replies = [
-        (i, contact, calendar_flags[i])
-        for i, ((contact, msg, reply_text), sentiment) in enumerate(zip(pending_classifications, sentiments))
-        if calendar_flags[i] and _within_auto_reply_window(msg)
-        and not _is_job_search_contact(contact)
-    ]
-    if calendar_replies:
-        try:
-            from ..services.calendar_booker import book_meeting
-
-            # Get user's name, email, and timezone for booking
-            booker_name = ""
-            booker_email = ""
-            user_tz = "UTC"
-            try:
-                profile = await run_db(get_setting, "profile", {})
-                booker_name = profile.get("name", "") if isinstance(profile, dict) else ""
-            except Exception:
-                pass
-            try:
-                from ..config import get_timezone, is_backend_mode
-                user_tz = get_timezone() or "UTC"
-            except Exception:
-                pass
-            # Get email from backend if available
-            if not booker_email:
-                try:
-                    from ..config import is_backend_mode
-                    if is_backend_mode():
-                        from ..linkedin import get_linkedin_client as _get_bc
-                        bc = _get_bc()
-                        user_info = await bc.get_user_info()
-                        booker_email = user_info.get("email", "")
-                        await bc.close()
-                except Exception as e:
-                    logger.debug("Could not get user email for booking: %s", e)
-
-            if booker_name and booker_email:
-                for idx, contact, cal_url in calendar_replies:
-                    try:
-                        result = await book_meeting(
-                            calendar_url=cal_url,
-                            booker_name=booker_name,
-                            booker_email=booker_email,
-                            user_tz=user_tz,
-                        )
-                        auto_booked.append({
-                            "name": contact.get("name", "Unknown"),
-                            "linkedin_url": contact.get("linkedin_url", "") or "",
-                            "result": result,
-                            "outreach_id": contact.get("outreach_id", ""),
-                        })
-                        if result.get("success"):
-                            # Update outreach with booking confirmation
-                            await run_db(
-                                update_outreach, contact["outreach_id"],
-                                next_action=json.dumps({
-                                    "type": "meeting_booked",
-                                    "prospect_calendar_url": cal_url,
-                                    "booked_time": result.get("booked_time", ""),
-                                    "provider": result.get("provider", ""),
-                                }),
-                            )
-                            await run_db(
-                                log_action, "meeting_auto_booked",
-                                outreach_id=contact["outreach_id"],
-                                result="success",
-                                details={
-                                    "prospect_calendar_url": cal_url,
-                                    "booked_time": result.get("booked_time", ""),
-                                    "provider": result.get("provider", ""),
-                                },
-                            )
-                            logger.info(
-                                "Auto-booked meeting with %s at %s",
-                                str(contact.get("outreach_id") or "")[:8], result.get("booked_time", ""),
-                            )
-                        else:
-                            logger.info(
-                                "Auto-booking failed for %s: %s",
-                                str(contact.get("outreach_id") or "")[:8], result.get("error", ""),
-                            )
-                    except Exception as e:
-                        logger.warning("Auto-booking error for %s: %s", str(contact.get("outreach_id") or "")[:8], e)
-            else:
-                logger.info("Skipping auto-booking: missing user name=%s email=%s", bool(booker_name), bool(booker_email))
-        except Exception as e:
-            logger.warning("Auto-booking batch failed: %s", e)
-
-    # ── Auto-create Google Calendar events for meeting agreements ──
-    calendar_events_created: list[dict[str, Any]] = []
-    try:
-        from ..config import is_backend_mode
-        if is_backend_mode():
-            # Find replies with meeting agreement signals (positive sentiment + scheduling language)
-            meeting_candidates = []
-            for i, ((contact, msg, reply_text), sentiment) in enumerate(zip(pending_classifications, sentiments)):
-                if (
-                    sentiment in ("positive", "engaged")
-                    and detect_meeting_agreement(reply_text)
-                    and not _is_job_search_contact(contact)
-                ):
-                    meeting_candidates.append((i, contact, msg, reply_text))
-
-            if meeting_candidates:
-                from datetime import datetime
-                bc = get_linkedin_client()
-                try:
-                    user_tz = "UTC"
-                    try:
-                        from ..config import get_timezone
-                        user_tz = get_timezone() or "UTC"
-                    except Exception:
-                        pass
-                    # "Thursday" is resolved against this date, so it has to be
-                    # today in the user's zone, not on the host's clock.
-                    try:
-                        from zoneinfo import ZoneInfo
-                        current_date = datetime.now(ZoneInfo(user_tz)).date().isoformat()
-                    except Exception:
-                        current_date = datetime.now().date().isoformat()
-
-                    for idx, contact, msg, reply_text in meeting_candidates:
-                        try:
-                            # Get conversation history for context
-                            conv_messages = []
-                            try:
-                                prior = await run_db(get_messages_for_outreach, contact["outreach_id"])
-                                for pm in prior:
-                                    conv_messages.append({
-                                        "role": pm.get("role", "unknown"),
-                                        "text": pm.get("text", ""),
-                                        "timestamp": pm.get("timestamp", ""),
-                                    })
-                            except Exception:
-                                pass
-                            # Add the current reply
-                            conv_messages.append({
-                                "role": "prospect",
-                                "text": reply_text,
-                                "timestamp": msg.get("timestamp", ""),
-                            })
-
-                            # Extract meeting details via LLM
-                            meeting = await bc.extract_meeting(conv_messages, current_date, user_tz)
-
-                            if meeting.get("meeting_agreed") and meeting.get("confidence", 0) >= 0.7:
-                                # Build ISO datetime strings
-                                m_date = meeting.get("date", "")
-                                m_time = meeting.get("time", "")
-                                m_tz = meeting.get("timezone", user_tz)
-                                m_duration = meeting.get("duration_minutes", 30)
-
-                                if m_date and m_time:
-                                    start_dt, end_dt = _meeting_window(
-                                        m_date, m_time, m_tz, m_duration,
-                                    )
-
-                                    prospect_name = contact.get("name", "Unknown")
-                                    attendee_email = meeting.get("attendee_email", "")
-                                    summary = f"Meeting with {prospect_name}"
-                                    description = (
-                                        f"Auto-scheduled by HeyLead from LinkedIn conversation.\n"
-                                        f"Prospect: {prospect_name}"
-                                    )
-                                    if contact.get("title"):
-                                        description += f" — {contact['title']}"
-                                    if contact.get("company"):
-                                        description += f" at {contact['company']}"
-
-                                    # Create calendar event via backend
-                                    result = await bc.create_calendar_event(
-                                        summary=summary,
-                                        start_datetime=start_dt,
-                                        end_datetime=end_dt,
-                                        attendee_email=attendee_email,
-                                        description=description,
-                                    )
-
-                                    if result.get("success"):
-                                        calendar_events_created.append({
-                                            "name": prospect_name,
-                                            "linkedin_url": contact.get("linkedin_url", "") or "",
-                                            "date": m_date,
-                                            "time": m_time,
-                                            "event_link": result.get("event_link", ""),
-                                        })
-                                        # Update outreach with calendar event info
-                                        await run_db(
-                                            update_outreach, contact["outreach_id"],
-                                            next_action=json.dumps({
-                                                "type": "calendar_event_created",
-                                                "event_link": result.get("event_link", ""),
-                                                "event_id": result.get("event_id", ""),
-                                                "meeting_date": m_date,
-                                                "meeting_time": m_time,
-                                                "attendee_email": attendee_email,
-                                            }),
-                                        )
-                                        await run_db(
-                                            log_action, "calendar_event_created",
-                                            outreach_id=contact["outreach_id"],
-                                            result="success",
-                                            details={
-                                                "meeting_date": m_date,
-                                                "meeting_time": m_time,
-                                                "event_link": result.get("event_link", ""),
-                                                "attendee_email": attendee_email,
-                                                "prospect_name": prospect_name,
-                                            },
-                                        )
-                                        logger.info(
-                                            "Calendar event created for %s on %s at %s",
-                                            str(contact.get("outreach_id") or "")[:8], m_date, m_time,
-                                        )
-                                    else:
-                                        logger.info(
-                                            "Calendar event creation failed for %s: %s",
-                                            str(contact.get("outreach_id") or "")[:8], result.get("error", ""),
-                                        )
-                        except Exception as e:
-                            logger.warning(
-                                "Meeting extraction/calendar error for %s: %s",
-                                str(contact.get("outreach_id") or "")[:8], e,
-                            )
-                finally:
-                    await bc.close()
-    except Exception as e:
-        logger.debug("Calendar event auto-creation skipped: %s", e)
+        logger.warning("Job-search campaign lookup failed: %s", e)
+    else:
+        for reply in matched_replies:
+            if reply["campaign_id"] in job_search_ids and (reply["has_calendar"] or reply["meeting_agreement"]):
+                job_search_booking_skipped.add(reply["outreach_id"] or reply["name"])
 
     # Auto-replies are handled exclusively by the scheduler (JOB_AUTO_REPLY)
     # to prevent duplicate replies from concurrent check_replies + scheduler execution.
@@ -1827,10 +1571,12 @@ async def run_check_replies() -> str:
         elif has_calendar:
             icon = "📅"
             cal_url = reply.get("prospect_calendar_url", "")
-            action = f"Shared their calendar — book here: {cal_url}" if cal_url else "Shared their calendar link — book a time!"
+            action = f"Shared their calendar: {cal_url}" if cal_url else "Shared their calendar link."
         else:
             icon = SENTIMENT_ICONS.get(reply["sentiment"], "💬")
             action = SENTIMENT_ACTIONS.get(reply["sentiment"], "")
+            if reply["meeting_agreement"]:
+                action = ""
 
         # Only a fresh hold: a reply that arrived after it made it stale and
         # the lane answers it (until 25 Sep 2026 any hold on the row printed).
@@ -1868,45 +1614,10 @@ async def run_check_replies() -> str:
         else:
             output.append(f"🔥 {hot_count} hot lead{'s' if hot_count > 1 else ''}! Reply to them ASAP.")
     if calendar_count > 0:
-        if auto_booked:
-            booked_ok = [b for b in auto_booked if b["result"].get("success")]
-            booked_fail = [b for b in auto_booked if not b["result"].get("success")]
-            if booked_ok:
-                output.append(f"📅 Auto-booked {len(booked_ok)} meeting{'s' if len(booked_ok) > 1 else ''}:")
-                for b in booked_ok:
-                    booked_time = b["result"].get("booked_time", "")
-                    provider = b["result"].get("provider", "")
-                    try:
-                        from datetime import datetime as _dt, timezone as _tz
-                        dt = _dt.fromisoformat(booked_time.replace("Z", "+00:00"))
-                        time_str = dt.strftime("%a %b %d, %I:%M %p")
-                    except (ValueError, TypeError):
-                        time_str = booked_time
-                    output.append(f"   {prospect_link(b['name'], b.get('linkedin_url', ''))} — {time_str} ({provider.title()})")
-            if booked_fail:
-                for b in booked_fail:
-                    cal_url = b["result"].get("url", "")
-                    output.append(f"   {prospect_link(b['name'], b.get('linkedin_url', ''))} — auto-book failed, book manually: {cal_url}")
-        else:
-            cal_urls = [r["prospect_calendar_url"] for r in matched_replies if r.get("prospect_calendar_url")]
-            if cal_urls:
-                output.append(f"📅 {calendar_count} prospect{'s' if calendar_count > 1 else ''} shared their calendar:")
-                for url in cal_urls:
-                    output.append(f"   → {url}")
-            else:
-                output.append(f"📅 {calendar_count} prospect{'s' if calendar_count > 1 else ''} shared their calendar — book a time!")
-    # Calendar events auto-created from meeting agreements
-    if calendar_events_created:
-        output.append(f"\n📅 Auto-created {len(calendar_events_created)} Google Calendar event{'s' if len(calendar_events_created) > 1 else ''}:")
-        for evt in calendar_events_created:
-            output.append(f"   {prospect_link(evt['name'], evt.get('linkedin_url', ''))} — {evt['date']} at {evt['time']}")
-            if evt.get("event_link"):
-                output.append(f"      {evt['event_link']}")
-
+        output.append(f"📅 {calendar_count} prospect{'s' if calendar_count > 1 else ''} shared their calendar.")
     if job_search_lookup_failed:
         output.append(
-            "📅 Auto-booking skipped this run: job-search campaigns could not be "
-            "checked. Book any meetings by hand."
+            "📅 The job-search campaigns could not be checked. Book any meetings by hand."
         )
     elif job_search_booking_skipped:
         n = len(job_search_booking_skipped)

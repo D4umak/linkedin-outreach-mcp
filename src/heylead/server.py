@@ -47,6 +47,11 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.550 (2026-12-02)
+- Fix: preserve hosted ICP targeting data across workspace changes
+- Fix: retain hosted ICP receipts through ambiguous saves and mirror failures
+- Fix: reuse the canonical hosted standalone result
+
 ## v0.10.549 (2026-12-02)
 - Fix: validate hosted cards and trace both entry points
 - Fix: move hosted distillation to typed campaign preview

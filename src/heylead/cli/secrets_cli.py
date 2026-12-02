@@ -122,9 +122,15 @@ def config_set(setting: str, raw: str) -> int:
         if problem:
             print(f"heylead config set: refused: {problem}", file=sys.stderr)
             return 2
-    cfg = config.load_config()
-    cfg[setting] = value
-    config.save_config(cfg)
+    if setting == "active_org_revision":
+        print("heylead config set: active_org_revision is managed by workspace selection.", file=sys.stderr)
+        return 2
+    if setting == "active_org_id":
+        config.set_active_org_id(str(value or ""))
+    else:
+        cfg = config.load_config()
+        cfg[setting] = value
+        config.save_config(cfg)
     cleared = setting == "unipile_api_url"  # only an empty value gets this far
     print(f"{setting} {'cleared' if cleared else 'set'}.")
     return 0

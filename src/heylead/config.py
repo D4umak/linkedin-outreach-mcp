@@ -8,6 +8,8 @@ import logging
 import os
 import sys
 import tempfile
+from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 from typing import Any, Optional
 
@@ -132,24 +134,52 @@ def read_raw_config() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _write_raw(cfg: dict[str, Any]) -> None:
-    """Atomic write of exactly ``cfg``: a temp file in the same directory,
-    renamed into place, so a failure leaves the previous file readable."""
+def _write_raw(cfg: dict[str, Any], *, select_workspace: str | None = None) -> None:
+    """Atomically save config while retaining the latest workspace selection."""
     ensure_dirs()
     path = config_path()
-    tmp_fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".config-", suffix=".json")
-    try:
-        with os.fdopen(tmp_fd, "w") as f:
-            json.dump(cfg, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_name, path)
-    except BaseException:
+    lock_fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(lock_fd, "r+b") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+
+        current = read_raw_config()
+        if select_workspace is None:
+            # Ordinary saves can carry a snapshot loaded before a separate
+            # process switched workspaces. Only the selection path may change it.
+            cfg = dict(cfg)
+            if "active_org_id" in current:
+                cfg["active_org_id"] = current["active_org_id"]
+            if "active_org_revision" in current:
+                cfg["active_org_revision"] = current["active_org_revision"]
+        else:
+            from uuid import uuid4
+
+            if select_workspace == str(current.get("active_org_id") or "").strip():
+                return
+            cfg = current or _default_config()
+            cfg["active_org_id"] = select_workspace
+            cfg["active_org_revision"] = uuid4().hex
+
+        tmp_fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".config-", suffix=".json")
         try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(tmp_fd, "w") as f:
+                json.dump(cfg, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
 
 def record_secret_backend(name: str) -> None:
@@ -534,15 +564,40 @@ def set_backend_jwt(jwt_token: str) -> None:
     secret_store.set_secret("backend_jwt", jwt_token)
 
 
+_bound_active_org: ContextVar[str | None] = ContextVar("bound_active_org", default=None)
+
+
+def scoped_active_org(function):
+    """Keep an invocation's workspace binding local to its own task."""
+    @wraps(function)
+    async def run(*args, **kwargs):
+        token = _bound_active_org.set(_bound_active_org.get())
+        try:
+            return await function(*args, **kwargs)
+        finally:
+            _bound_active_org.reset(token)
+
+    return run
+
+
+def bind_active_org(org_id: str) -> None:
+    """Bind scoped reads and headers to this invocation's authorized workspace."""
+    _bound_active_org.set(org_id)
+
+
+def get_active_org_selection() -> tuple[str, str]:
+    """Return the selected hosted organization and its selection revision."""
+    cfg = read_raw_config()
+    return str(cfg.get("active_org_id") or "").strip(), str(cfg.get("active_org_revision") or "")
+
+
 def get_active_org_id() -> str:
     """Return the selected hosted organization id, or empty."""
-    return str(load_config().get("active_org_id") or "").strip()
+    return _bound_active_org.get() or get_active_org_selection()[0]
 
 
 def set_active_org_id(org_id: str) -> None:
-    cfg = load_config()
-    cfg["active_org_id"] = org_id.strip()
-    save_config(cfg)
+    _write_raw({}, select_workspace=org_id.strip())
 
 
 _TELEMETRY_OFF = frozenset({"off", "false", "0", "no"})

@@ -21,7 +21,7 @@ from typing import Any
 
 from ..ai.icp_schemas import IcpResult, icp_result_from_dict
 from ..linkedin.company_id import is_company_identifier
-from ..config import apply_free_monthly_caps, get_tier, is_backend_mode, load_config
+from ..config import apply_free_monthly_caps, get_tier, is_backend_mode, load_config, scoped_active_org
 from ..constants import (
     CAMPAIGN_TYPE_JOB_SEARCH,
     DEFAULT_CAMPAIGN_TYPE,
@@ -261,6 +261,7 @@ def first_campaign_brief_prompt(goal: str) -> str:
     return "\n".join(lines)
 
 
+@scoped_active_org
 async def run_create_campaign(
     target_description: str,
     campaign_name: str = "",
@@ -396,6 +397,22 @@ async def run_create_campaign(
             "└── exclude_connections='on' — cold outreach that never touches them"
         )
 
+    from ..config import bind_active_org, get_active_org_selection, get_api_keys, get_serper_api_key
+
+    from ..constants import DEFAULT_LLM_MODELS
+
+    local_keys = get_api_keys() if is_backend_mode() else {}
+    has_local_extractor = any(local_keys.get(provider) for provider in DEFAULT_LLM_MODELS)
+    use_hosted_competitors = is_backend_mode() and not (has_local_extractor and get_serper_api_key())
+    workspace_selection = get_active_org_selection() if use_hosted_competitors else None
+    workspace_id = workspace_selection[0] if workspace_selection is not None else ""
+    if workspace_id:
+        bind_active_org(workspace_id)
+    workspace_changed = "The workspace changed before HeyLead could create the campaign. Retry in the original workspace."
+
+    def workspace_has_changed() -> bool:
+        return workspace_selection is not None and get_active_org_selection() != workspace_selection
+
     setup_done = await run_db(get_setting, "setup_complete", False)
     if not setup_done:
         return (
@@ -432,6 +449,8 @@ async def run_create_campaign(
 
     # ── Step 2: Get Unipile account ──
     account_id = await run_db(get_account_id)
+    if workspace_has_changed():
+        return workspace_changed
     if not account_id:
         return (
             "❌ No LinkedIn account connected.\n\n"
@@ -442,6 +461,28 @@ async def run_create_campaign(
         client = get_linkedin_client()
     except UnipileError as e:
         return f"❌ {e}"
+
+    from ..linkedin.backend_client import BackendClient
+
+    if workspace_selection is not None and not workspace_id and isinstance(client, BackendClient):
+        from .organization import _orgs_payload
+
+        try:
+            organizations = await _orgs_payload()
+        except Exception:
+            organizations = {}
+        if workspace_has_changed():
+            return workspace_changed
+        orgs = organizations.get("orgs") if isinstance(organizations, dict) else None
+        default = organizations.get("default_org_id") if isinstance(organizations, dict) else None
+        if isinstance(default, str) and default and isinstance(orgs, list) and any(
+            isinstance(org, dict) and org.get("id") == default and org.get("role") in {"owner", "editor"}
+            for org in orgs
+        ):
+            workspace_id = default
+            bind_active_org(workspace_id)
+        else:
+            return "Select a workspace with organization(action='switch') before creating a hosted campaign."
 
     # ── Step 2b: Resolve search account (separate from sending account) ──
     from ..services.search_account_resolver import resolve_search_account
@@ -455,6 +496,8 @@ async def run_create_campaign(
         logger.warning("Search account resolution failed, using own account: %s", e)
         search_acct_id = account_id
         use_sales_nav = False
+    if workspace_has_changed():
+        return workspace_changed
 
     if search_acct_id != account_id:
         logger.info(
@@ -474,6 +517,8 @@ async def run_create_campaign(
         # so both tools resolve the same truncated id to the same ICP.
         from ..services.icp_search import resolve_icp_record
         icp_record = await run_db(resolve_icp_record, icp_id)
+        if workspace_has_changed():
+            return workspace_changed
 
         if not icp_record:
             return (
@@ -503,6 +548,8 @@ async def run_create_campaign(
         # The workspace's seat, not the laptop's owner (services/sender_context.py).
         from ..services.sender_context import sender_context
         user_context = await sender_context()
+        if workspace_has_changed():
+            return workspace_changed
 
         try:
             from ..tools.generate_icp import generate_icp_result_for_campaign
@@ -520,7 +567,10 @@ async def run_create_campaign(
                 focus_query="",
                 user_context=user_context,
                 goal=wanted_goal,
+                research_competitors=not use_hosted_competitors,
             )
+            if workspace_has_changed():
+                return workspace_changed
             if not result.icps:
                 return (
                     "❌ Could not generate an ICP for this description.\n\n"
@@ -531,6 +581,8 @@ async def run_create_campaign(
             judged_icp = icp_result_to_dict(result)
             precomputed_verdict = (result.source_info or {}).get("goal_match")
         except Exception as e:
+            if workspace_has_changed():
+                return workspace_changed
             logger.error(f"ICP generation failed: {e}", exc_info=True)
             return (
                 f"❌ Failed to generate ICP: {e}\n\n"
@@ -551,6 +603,8 @@ async def run_create_campaign(
         force=force,
         goal=wanted_goal,
     )
+    if workspace_has_changed():
+        return workspace_changed
     if refusal:
         return refusal
 
@@ -559,7 +613,7 @@ async def run_create_campaign(
         format_competitor_companies,
         parse_competitor_names,
     )
-    from ..services.competitor_research import filter_names
+    from ..services.competitor_research import filter_names, offer_text, researches_competitors
     # A saved ICP carries the names its own research stored, maybe before
     # D4umak/heylead-api#7082: the name-only rules run on the copy too.
     competitor_names = filter_names(
@@ -569,15 +623,28 @@ async def run_create_campaign(
     )
     if not competitor_names:
         try:
-            competitor_names = await _research_campaign_competitors(
-                goal=wanted_goal,
-                company_context=company_context,
-                project_brief=project_brief,
-                target_description=target_description,
-            )
+            if workspace_selection is None:
+                competitor_names = await _research_campaign_competitors(
+                    goal=wanted_goal,
+                    company_context=company_context,
+                    project_brief=project_brief,
+                    target_description=target_description,
+                )
+            else:
+                offer = offer_text(company_context, project_brief)
+                if workspace_id and offer and researches_competitors(wanted_goal) and isinstance(client, BackendClient):
+                    competitor_names = await client.preview_campaign_competitors(
+                        workspace_id=workspace_id,
+                        sender_account_id=account_id,
+                        goal=wanted_goal,
+                        offer=offer,
+                        target_description=target_description,
+                    )
         except Exception:
             logger.info("Competitor research failed; campaign will start with an empty list")
             competitor_names = []
+    if workspace_has_changed():
+        return workspace_changed
     # Always, even empty: an empty config list falls back to the ICP's names,
     # so a filtered-out saved list must not stay there.
     for doc in (icp, judged_icp):
@@ -612,6 +679,9 @@ async def run_create_campaign(
                 match = re.search(r"linkedin\.com/company/([^/?#]+)", company_url)
                 abm_company_name = match.group(1).replace("-", " ").title() if match else ""
 
+    if workspace_has_changed():
+        return workspace_changed
+
     # ── Step 5: Find prospects ──
     all_prospects: list[dict] = []
     segments = icp.get("segments", [])
@@ -624,6 +694,8 @@ async def run_create_campaign(
         missing: list[str] = []
         for slug in named_people:
             try:
+                if workspace_has_changed():
+                    return workspace_changed
                 profile = await client.get_profile(account_id=account_id, identifier=slug)
             except Exception as e:  # a bad slug must not lose the good ones
                 logger.warning("people: profile fetch failed for %s: %s", slug, e)
@@ -755,6 +827,8 @@ async def run_create_campaign(
                         RESULTS_PER_PAGE,
                         remaining if remaining > 0 else RESULTS_PER_PAGE,
                     )
+                    if workspace_has_changed():
+                        return workspace_changed
                     prospects, next_cursor = await client.search_people(
                         account_id=search_acct_id,
                         keywords=search_keywords,
@@ -829,6 +903,8 @@ async def run_create_campaign(
                     segment.get("name"), len(segment_prospects), title_kw[:60],
                 )
                 try:
+                    if workspace_has_changed():
+                        return workspace_changed
                     retry_prospects, _ = await client.search_people(
                         account_id=search_acct_id,
                         keywords=title_kw,
@@ -879,6 +955,8 @@ async def run_create_campaign(
 
             all_prospects.extend(segment_prospects)
 
+    if workspace_has_changed():
+        return workspace_changed
     if not all_prospects:
         if connections_only == "on":
             return (
@@ -1199,12 +1277,18 @@ async def run_create_campaign(
 
     context_json = json.dumps(context) if context else ""
 
-    campaign_id = await run_db(create_campaign, name=final_name,
+    def persist_in_workspace(**fields: Any) -> str | None:
+        if workspace_has_changed():
+            return None
+        return create_campaign(status=STATUS_DRAFT, **fields)
+
+    campaign_id = await run_db(persist_in_workspace, name=final_name,
         icp_json=json.dumps(icp),
-        status=STATUS_DRAFT,
         mode=mode,
         config_json=json.dumps(config),
         context_json=context_json,)
+    if campaign_id is None:
+        return workspace_changed
 
     # ── ABM company watchlist — after campaign_id exists ──
     # Step 4c used to run here-before-here and LOAD_FAST campaign_id

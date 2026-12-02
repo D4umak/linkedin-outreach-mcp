@@ -4464,10 +4464,67 @@ def save_icp(
     return icp_id
 
 
+def pending_standalone_icp_request(org_id: str, fingerprint: str) -> str:
+    """Keep the same operation ID through a lost response, tool retries and restarts."""
+    db = get_db()
+    db.execute(
+        "INSERT INTO standalone_icp_pending (org_id, fingerprint, operation_id) VALUES (?, ?, ?) "
+        "ON CONFLICT (org_id, fingerprint) DO NOTHING",
+        (org_id, fingerprint, str(uuid.uuid4())),
+    )
+    row = db.execute(
+        "SELECT operation_id FROM standalone_icp_pending WHERE org_id = ? AND fingerprint = ?",
+        (org_id, fingerprint),
+    ).fetchone()
+    db.commit()
+    db.close()
+    return str(row["operation_id"])
+
+
+def mirror_standalone_icp(
+    org_id: str, icp_id: str, revision: int, *, name: str, icp_json: str, target_desc: str,
+    source_url: str, confidence: float,
+) -> bool:
+    """Make the existing saved-ICP readers see the hosted ID without uploading the mirror."""
+    if not org_id or not icp_id or revision < 1:
+        return False
+    db = get_db()
+    now = int(time.time())
+    db.execute(
+        "INSERT INTO icps (id, name, icp_json, target_desc, source_url, status, confidence, created_at, updated_at, "
+        "hosted_org_id, hosted_revision) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?) "
+        "ON CONFLICT (id) DO UPDATE SET name = excluded.name, icp_json = excluded.icp_json, "
+        "target_desc = excluded.target_desc, source_url = excluded.source_url, confidence = excluded.confidence, "
+        "updated_at = excluded.updated_at, hosted_revision = excluded.hosted_revision "
+        "WHERE icps.hosted_org_id = excluded.hosted_org_id AND icps.hosted_revision < excluded.hosted_revision",
+        (icp_id, name, icp_json, target_desc, source_url, confidence, now, now, org_id, revision),
+    )
+    row = db.execute("SELECT hosted_org_id FROM icps WHERE id = ?", (icp_id,)).fetchone()
+    db.commit()
+    db.close()
+    return row is not None and row["hosted_org_id"] == org_id
+
+
+def finish_standalone_icp_request(org_id: str, fingerprint: str, operation_id: str) -> bool:
+    db = get_db()
+    removed = db.execute(
+        "DELETE FROM standalone_icp_pending WHERE org_id = ? AND fingerprint = ? AND operation_id = ?",
+        (org_id, fingerprint, operation_id),
+    )
+    db.commit()
+    db.close()
+    return removed.rowcount == 1
+
+
 def get_icp(icp_id: str) -> Optional[dict]:
     """Load an ICP by ID."""
+    from ..config import get_active_org_id
+
     db = get_db()
-    row = db.execute("SELECT * FROM icps WHERE id = ?", (icp_id,)).fetchone()
+    row = db.execute(
+        "SELECT * FROM icps WHERE id = ? AND (hosted_org_id = '' OR hosted_org_id = ?)",
+        (icp_id, get_active_org_id()),
+    ).fetchone()
     db.close()
     return dict(row) if row else None
 
@@ -4479,6 +4536,8 @@ def list_icp_chunk_texts(limit: int = 200) -> list[dict]:
         "SELECT c.id, s.icp_id, c.source_id, c.text "
         "FROM icp_chunks c "
         "LEFT JOIN icp_sources s ON s.id = c.source_id "
+        "LEFT JOIN icps mirror ON mirror.id = s.icp_id AND mirror.hosted_org_id <> '' "
+        "WHERE mirror.id IS NULL "
         "ORDER BY c.created_at DESC LIMIT ?",
         (limit,),
     ).fetchall()
@@ -4488,15 +4547,19 @@ def list_icp_chunk_texts(limit: int = 200) -> list[dict]:
 
 def list_icps(status: Optional[str] = None) -> list[dict]:
     """List all ICPs, optionally filtered by status."""
+    from ..config import get_active_org_id
+
     db = get_db()
+    org_id = get_active_org_id()
     if status:
         rows = db.execute(
-            "SELECT * FROM icps WHERE status = ? ORDER BY created_at DESC",
-            (status,),
+            "SELECT * FROM icps WHERE status = ? AND (hosted_org_id = '' OR hosted_org_id = ?) ORDER BY created_at DESC",
+            (status, org_id),
         ).fetchall()
     else:
         rows = db.execute(
-            "SELECT * FROM icps ORDER BY created_at DESC",
+            "SELECT * FROM icps WHERE hosted_org_id = '' OR hosted_org_id = ? ORDER BY created_at DESC",
+            (org_id,),
         ).fetchall()
     db.close()
     return [dict(r) for r in rows]

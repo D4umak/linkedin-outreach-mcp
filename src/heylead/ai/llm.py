@@ -218,31 +218,6 @@ def loads_json_object(raw: str, fallback: dict[str, Any] | None = None) -> dict[
     raise ValueError(f"Failed to parse JSON from LLM output: {(raw or '')[:200]}")
 
 
-def resolve_model(provider: str, tier: str = constants.LLM_TIER_QUALITY) -> str:
-    """The model to use for a provider at a given tier.
-
-    Single source of truth for model ids — anything that needs one (including
-    the browser agent, which builds its own LangChain client) should call this
-    rather than writing an id inline, or the two copies drift apart.
-
-    A configured model that the provider has retired is ignored: a config file
-    written months ago would otherwise keep calling a dead endpoint long after
-    the defaults here were updated.
-    """
-    cfg = config.load_config()
-    configured = (cfg.get(f"{provider}_model") or "").strip()
-    if configured and configured not in constants.RETIRED_LLM_MODELS:
-        return configured
-    default = constants.DEFAULT_LLM_MODELS[provider][tier]
-    if configured:
-        logger.warning(
-            "Configured %s model %r has been retired — using %s instead. "
-            "Update ~/.heylead/config.json to silence this.",
-            provider, configured, default,
-        )
-    return default
-
-
 class LLMClient:
     """LLM client that tries providers in priority order.
 

@@ -3939,6 +3939,50 @@ class BackendClient:
             body["name"] = name
         return await self._cloud_call("POST", "/inbox/reply", body)
 
+    async def preview_campaign_competitors(
+        self,
+        *,
+        workspace_id: str,
+        sender_account_id: str,
+        goal: str,
+        offer: str,
+        target_description: str,
+    ) -> list[str]:
+        """Read exclusions for the selected sending seat before prospect lookup."""
+        if not self.jwt_token or not workspace_id or not sender_account_id:
+            return []
+        response = await self._post(
+            f"{self.base_url}/api/v1/campaigns/competitor-preview",
+            headers={**self._headers(), "X-Org-Id": workspace_id},
+            json={
+                "workspace_id": workspace_id,
+                "sender_account_id": sender_account_id,
+                "goal": goal,
+                "offer": offer,
+                "target_description": target_description,
+            },
+            timeout=30.0,
+        )
+        if response.status_code != 200:
+            return []
+        try:
+            body = response.json()
+        except ValueError:
+            return []
+        if (
+            not isinstance(body, dict)
+            or body.get("status") != "ready"
+            or body.get("workspace_id") != workspace_id
+            or body.get("sender_account_id") != sender_account_id
+        ):
+            return []
+        names = body.get("competitors")
+        if not isinstance(names, list) or len(names) > 24:
+            return []
+        if not all(isinstance(name, str) and name.strip() and len(name) <= 128 for name in names):
+            return []
+        return names
+
     async def preview_offer(
         self, source: dict[str, str], *, campaign_goal: str,
     ) -> tuple[int, dict[str, Any]]:
@@ -5262,20 +5306,6 @@ class BackendClient:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
-    async def archive_chat(self, chat_id: str) -> dict[str, Any]:
-        """Archive a chat via backend proxy."""
-        url = f"{self.base_url}/api/v1/chats/{chat_id}/archive"
-        try:
-            resp = await self._client.patch(url, headers=self._headers())
-            if resp.status_code == 429:
-                _raise_rate_limit(resp)
-            resp.raise_for_status()
-            return resp.json() if resp.text else {"ok": True}
-        except (httpx.ConnectError, httpx.TimeoutException) as e:
-            return {"ok": False, "error": str(_wrap_connection_error(e, self.base_url))}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
-
     async def reconnect_account(self, account_id: str) -> dict[str, Any]:
         """Reconnect a disconnected account via backend proxy."""
         url = f"{self.base_url}/api/v1/accounts/{account_id}/reconnect"
@@ -6002,30 +6032,6 @@ class BackendClient:
         )
         if resp.status_code == 404:
             return {"cards": [], "next_since": since, "next_after_id": "", "unsupported": True}
-        resp.raise_for_status()
-        return resp.json()
-
-    # ── Google Calendar integration ──
-
-    async def extract_meeting(
-        self,
-        messages: list[dict[str, Any]],
-        current_date: str,
-        user_timezone: str = "UTC",
-    ) -> dict[str, Any]:
-        """Extract meeting details from a conversation via backend LLM."""
-        url = f"{self.base_url}/api/v1/llm/extract-meeting"
-        payload = {
-            "messages": messages,
-            "current_date": current_date,
-            "user_timezone": user_timezone,
-        }
-        try:
-            resp = await self._post(url, json=payload, headers=self._headers())
-        except (httpx.ConnectError, httpx.TimeoutException) as e:
-            raise _wrap_connection_error(e, self.base_url) from e
-        if resp.status_code == 401:
-            raise UnipileAuthError("Backend JWT expired or invalid.")
         resp.raise_for_status()
         return resp.json()
 
