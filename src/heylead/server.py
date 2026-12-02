@@ -47,6 +47,10 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.549 (2026-12-02)
+- Fix: validate hosted cards and trace both entry points
+- Fix: move hosted distillation to typed campaign preview
+
 ## v0.10.548 (2026-12-02)
 - Checkpoint private voice CLI and client writers for #8631
 

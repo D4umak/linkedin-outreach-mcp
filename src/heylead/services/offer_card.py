@@ -322,13 +322,43 @@ async def distil_offer(context: dict[str, Any] | None, *, goal: str = "sell", no
     """
     import time
 
-    from ..ai.llm import loads_json_object
-    from ..ai.llm_router import call_llm
+    from ..config import has_local_llm_key, is_backend_mode
 
     ctx = context or {}
     paste = paste_text(ctx)
     if not paste:
         return None
+    if is_backend_mode() and not has_local_llm_key():
+        if goal == "job_search":
+            return None
+        from ..linkedin import get_linkedin_client
+
+        source = {key: _clean(ctx.get(key)) for key in SOURCE_FIELDS}
+        client = get_linkedin_client()
+        try:
+            status, body = await client.preview_offer(source, campaign_goal=goal)
+        finally:
+            await client.close()
+        offer = body.get("offer")
+        if status != 200 or not isinstance(offer, dict) or offer.get("source_hash") != source_hash(ctx):
+            return None
+        if offer.get("confirmed_at") is not None or offer.get("confirmed_by"):
+            return None
+        # Stored cards are deliberately forgiving; malformed wire fields should
+        # take the existing no-card path before they can be coerced into text.
+        wire_text_fields = ("for", "outcome", "how", "proof", "ask", "confirmed_by")
+        if any(not isinstance(offer.get(key), str) for key in wire_text_fields):
+            return None
+        if any(offer.get(key) is not None and type(offer[key]) is not int for key in INT_FIELDS):
+            return None
+        if type(offer.get("needs_review")) is not bool or type(offer.get("version")) is not int:
+            return None
+        card_fields = {key: value for key, value in offer.items() if key != "limits"}
+        return card_from_context({"offer": card_fields})
+
+    from ..ai.llm import loads_json_object
+    from ..ai.llm_router import call_llm
+
     stamp = int(now if now is not None else time.time())
     goal_line = _GOAL_LINES.get(goal or "sell", _GOAL_LINES["sell"])
     defects: list[str] = []

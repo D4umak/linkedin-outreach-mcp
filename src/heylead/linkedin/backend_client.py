@@ -3939,6 +3939,14 @@ class BackendClient:
             body["name"] = name
         return await self._cloud_call("POST", "/inbox/reply", body)
 
+    async def preview_offer(
+        self, source: dict[str, str], *, campaign_goal: str,
+    ) -> tuple[int, dict[str, Any]]:
+        """Distil from the campaign's exact paste without saving a draft."""
+        return await self._cloud_call(
+            "POST", "/campaigns/offer-preview", {"source": source, "campaign_goal": campaign_goal},
+        )
+
     async def generate_content_plan(self, focus: str = "all") -> tuple[int, dict[str, Any]]:
         """The hosted generator owns validation and storage; an old API cannot substitute."""
         from urllib.parse import urlencode
