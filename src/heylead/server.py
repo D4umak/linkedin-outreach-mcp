@@ -47,6 +47,9 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.552 (2026-12-03)
+- remove unused profile proxies (#8716)
+
 ## v0.10.551 (2026-12-02)
 - Fix: use typed hosted ICP candidate decisions
 
