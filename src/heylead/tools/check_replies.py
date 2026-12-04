@@ -101,6 +101,97 @@ def _no_chat_key(account_id: str) -> str:
     return f"attendee_no_chat:{account_id}"
 
 
+_GONE_CHATS_MAX = 2000
+
+
+def _gone_chats_key(account_id: str) -> str:
+    return f"gone_chats:{account_id}"
+
+
+def _load_gone_chats(account_or_db: Any, account_id: str | None = None) -> dict[str, int]:
+    """chat_id -> unix timestamp when Unipile answered 404 for this seat."""
+    if account_id is None:
+        acct = str(account_or_db or "")
+        getter = get_setting
+    else:
+        acct = str(account_id or "")
+        getter = getattr(account_or_db, "get_setting", get_setting)
+    if not acct:
+        return {}
+    try:
+        raw = getter(_gone_chats_key(acct), {})
+    except TypeError:
+        raw = getter(_gone_chats_key(acct))
+    except Exception:
+        return {}
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(cid): int(ts)
+        for cid, ts in raw.items()
+        if cid and isinstance(ts, (int, float))
+    }
+
+
+def _save_gone_chats(
+    account_or_db: Any,
+    account_or_table: str | dict[str, int],
+    table: dict[str, int] | None = None,
+) -> None:
+    if table is None:
+        acct = str(account_or_db or "")
+        data = account_or_table if isinstance(account_or_table, dict) else {}
+        setter = save_setting
+    else:
+        acct = str(account_or_table or "")
+        data = table
+        setter = (
+            getattr(account_or_db, "set_setting", None)
+            or getattr(account_or_db, "save_setting", None)
+            or save_setting
+        )
+    if not acct:
+        return
+    if len(data) > _GONE_CHATS_MAX:
+        by_age = sorted(data.items(), key=lambda kv: kv[1], reverse=True)[:_GONE_CHATS_MAX]
+        data = dict(by_age)
+    try:
+        setter(_gone_chats_key(acct), data)
+    except Exception:
+        logger.debug("gone-chats memory not saved", exc_info=True)
+
+
+def record_gone_chat(
+    account_or_db: Any,
+    account_or_chat: str,
+    chat_or_now: str | int | None = None,
+    now: int | None = None,
+) -> None:
+    if isinstance(account_or_db, str):
+        acct = account_or_db
+        chat_id = account_or_chat
+        ts = int(chat_or_now) if isinstance(chat_or_now, (int, float)) else int(time.time())
+        table = _load_gone_chats(acct)
+        if not acct or not chat_id or chat_id in table:
+            return
+        table[chat_id] = ts
+        _save_gone_chats(acct, table)
+    else:
+        acct = account_or_chat
+        chat_id = str(chat_or_now or "")
+        ts = int(now) if now is not None else int(time.time())
+        table = _load_gone_chats(account_or_db, acct)
+        if not acct or not chat_id or chat_id in table:
+            return
+        table[chat_id] = ts
+        _save_gone_chats(account_or_db, acct, table)
+
+
 async def _load_no_chat(account_id: str, active_pids: set[str] | None = None) -> tuple[dict[str, list[Any]], bool]:
     """provider id → [checked at, outreach status] for this seat, and whether
     anything stored was dropped (pruned against active_pids or bad status)."""
@@ -797,15 +888,28 @@ async def _collect_new_prospect_turns(
 
     Returns oldest-first ``{sender_id, text, timestamp, message_id, chat_id}``.
     """
+    gone_chats = await run_db(_load_gone_chats, account_id)
+    if chat_id in gone_chats:
+        logger.info("Skipping gone chat %s", str(chat_id)[:12])
+        return []
+    gone_chats_dirty = False
     try:
         chat_msgs = await client.get_chat_messages(account_id, chat_id, limit=limit)
     except Exception as e:
-        if getattr(getattr(e, "response", None), "status_code", None) == 404:
-            # A gone chat has no new turns to collect.
+        if (
+            getattr(getattr(e, "response", None), "status_code", None) == 404
+            or "HTTP 404" in str(e)
+        ):
+            # A gone chat has no new turns to collect; record it so future sweeps skip it.
+            gone_chats[chat_id] = int(time.time())
+            gone_chats_dirty = True
             logger.info("Chat %s no longer exists (404); no new turns", str(chat_id)[:12])
             return []
         logger.warning("Could not fetch chat %s: %s", str(chat_id)[:12], e)
         return []
+    finally:
+        if gone_chats_dirty:
+            await run_db(_save_gone_chats, account_id, gone_chats)
 
     stored_ids, last_stored = _stored_prospect_state(existing_msgs)
     last_ts = 0

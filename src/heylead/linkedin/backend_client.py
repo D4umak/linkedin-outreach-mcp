@@ -46,6 +46,7 @@ from .unipile import (
     parse_retry_after,
 )
 from .voyager_health import voyager_health
+from ..db import aio as db
 
 logger = logging.getLogger(__name__)
 
@@ -277,6 +278,32 @@ def _is_gone_chat(resp: httpx.Response) -> bool:
     except Exception:
         return False
     return isinstance(body, dict) and body.get("code") == GONE_CHAT_CODE
+
+
+async def _load_gone_chats(account_id: str) -> list[str]:
+    """Load the bounded blocklist of chats known to be gone (404) for this account."""
+    if not account_id:
+        return []
+    key = f"gone_chats_{account_id}"
+    raw = await db.get_setting(key, [])
+    if not isinstance(raw, list):
+        return []
+    return raw
+
+
+async def record_gone_chat(account_id: str, chat_id: str) -> None:
+    """Record a chat as gone in the persistent bounded blocklist."""
+    if not account_id or not chat_id:
+        return
+    key = f"gone_chats_{account_id}"
+    chats = await _load_gone_chats(account_id)
+    if chat_id in chats:
+        return
+    # Bounded to 100 most recent gone chats
+    chats.append(chat_id)
+    if len(chats) > 100:
+        chats = chats[-100:]
+    await db.save_setting(key, chats)
 
 
 def _refusal_detail(resp: httpx.Response) -> str:
@@ -2060,6 +2087,8 @@ class BackendClient:
         limit: int = 20,
     ) -> list[dict[str, Any]]:
         """Fetch messages from a specific chat via the backend proxy."""
+        if chat_id in await _load_gone_chats(account_id):
+            return []
         url = f"{self.base_url}/api/v1/chats/{chat_id}/messages"
         params = {"limit": str(limit)}
         try:
@@ -2069,6 +2098,13 @@ class BackendClient:
                 raise _wrap_connection_error(e, self.base_url)
             if resp.status_code == 401:
                 raise UnipileAuthError()
+            if resp.status_code == 404 and _is_gone_chat(resp):
+                await record_gone_chat(account_id, chat_id)
+                raise httpx.HTTPStatusError(
+                    f"Chat {chat_id} not found",
+                    request=resp.request,
+                    response=resp,
+                )
             _raise_proxy_refusal(resp, auth_on_403=True)
             resp.raise_for_status()
             data = resp.json()
@@ -3198,9 +3234,14 @@ class BackendClient:
             else:
                 return []
 
+            gone_chats = await _load_gone_chats(account_id)
             messages: list[dict[str, Any]] = []
             for msg in items[:limit]:
                 if not isinstance(msg, dict) or is_conversation_event(msg):
+                    continue
+
+                chat_id = msg.get("chat_id") or msg.get("conversation_id") or ""
+                if chat_id and chat_id in gone_chats:
                     continue
                 # Words, then each file: never "" for a file-only message (#3077).
                 text = message_text(msg)

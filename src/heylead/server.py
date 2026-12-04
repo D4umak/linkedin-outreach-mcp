@@ -47,6 +47,20 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.553 (2026-12-04)
+- Fix: implement gone_chats in check_replies and revert unrelated 8526 changes (#8884)
+- Fix: one check's failed checkout no longer stops the tick (api #6938)
+- Fix: call get_account_id via run_db on the event loop (api #8884)
+- Fix: implement bounded persistent blocklist for gone chats (api #8884)
+- Fix: attach trusted prose notes to checks (#8733)
+- Verify claim cache calls per queued repository
+- Run BB suites against the pinned Desk runtime bundle
+- Integrate the dormant Olnevi queue with delivery guards
+- Serialize Olnevi lanes across sealed worker inputs
+- Stage pinned offline inputs for Olnevi server tests
+- Add isolated Olnevi Linux verification gates
+- Fix: support auto-replies-off and sentiment priority (api #8526)
+
 ## v0.10.552 (2026-12-03)
 - remove unused profile proxies (#8716)
 

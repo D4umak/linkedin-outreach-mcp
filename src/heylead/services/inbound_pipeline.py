@@ -1609,6 +1609,17 @@ async def _dismiss_for_gone_chat(signal: dict[str, Any], chat_id: str) -> str:
         "Inbound reply not written: chat %s for %s no longer exists (404)",
         chat_id, str(signal.get("sender_id") or "")[:12],
     )
+    if chat_id:
+        # Record locally that this chat is gone, so background checks for
+        # attendees also skip it immediately.
+        try:
+            from ..linkedin import get_account_id
+            account_id = await run_db(get_account_id)
+            if account_id:
+                from ..linkedin.backend_client import record_gone_chat
+                await record_gone_chat(account_id, chat_id)
+        except Exception:
+            pass
     await run_db(
         update_inbound_signal, signal["id"],
         status="dismissed", actioned_at=int(time.time()),
