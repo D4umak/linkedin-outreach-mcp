@@ -47,6 +47,21 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.554 (2026-12-08)
+- New: every client caller shows the cloud's words for a held send (#8575)
+- Fix: Olnevi reporter refreshes its checks token for every call (#9026)
+- Pin the frozen input for the namespaced Olnevi runtime
+- Fix record_phase cost snapshot refresh and WATCH_EMPTY guard
+- Update judge logic for early agreement and add semgrep guard
+- Harden devflow runner against zero-byte JSON phase files
+- Include heylead-desk in agreement sampler and allow early agreement
+- Pin the frozen Olnevi agent runtime dependencies
+- Harden devflow runner against zero-byte JSON phase files
+- Refresh Desk inputs for the Olnevi release tip
+- Olnevi queue: no incident and no bypass alert for heylead-bb (api #8952)
+- Olnevi queue: a heylead-bb token for the olnevi job alone (api #8952)
+- Olnevi reporter: name the pnpm wrapper so tools.tar cannot replace it (api #8766)
+
 ## v0.10.553 (2026-12-04)
 - Fix: implement gone_chats in check_replies and revert unrelated 8526 changes (#8884)
 - Fix: one check's failed checkout no longer stops the tick (api #6938)

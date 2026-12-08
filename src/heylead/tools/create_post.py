@@ -261,8 +261,8 @@ async def _publish_once(client, post_id: str, *, timeout=None) -> tuple[dict, st
         return {}, hosted_writes.post_may_be_live()
     if st >= 500:
         return published, hosted_writes.post_may_be_live()
-    if hosted_writes.is_needs_yes(st, published):
-        return published, hosted_writes.waits_for_yes(hosted_writes.POST_WAITS_FOR_YES, published.get("expires_at"))
+    if hosted_writes.held_send(st, published):
+        return published, hosted_writes.held_send_words(published, hosted_writes.POST_WAITS_FOR_YES)
     if st == 409 and "no linkedin account" in str(published.get("detail") or "").lower():
         return published, hosted_writes.post_no_seat()
     if st >= 400:

@@ -14,6 +14,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
+from .. import hosted_writes
+
 logger = logging.getLogger(__name__)
 
 
@@ -81,6 +83,8 @@ async def run_book_meeting(
     finally:
         await client.close()
 
+    if isinstance(result.get("held"), dict):
+        return hosted_writes.held_send_words(result["held"], hosted_writes.REPLY_WAITS_FOR_YES)
     if not result.get("success"):
         return f"Could not book the meeting: {result.get('error') or 'unknown error'}"
 

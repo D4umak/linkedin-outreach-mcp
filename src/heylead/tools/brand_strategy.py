@@ -627,6 +627,8 @@ async def _apply_profile_text_in_cloud(field: str, text: str) -> str:
     except UnipileError as e:
         logger.warning("brand: the cloud could not apply the %s: %s", field, e)
         return hosted_writes.profile_text_failed()
+    if hosted_writes.held_send(status, body):
+        return hosted_writes.held_send_words(body, hosted_writes.REPLY_WAITS_FOR_YES)
     if status >= 400 or not body.get("applied"):
         return hosted_writes.profile_text_failed()
     applied_text = text or str(body.get("headline" if field == "headline" else "about") or "")

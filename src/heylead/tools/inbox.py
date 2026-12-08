@@ -520,8 +520,8 @@ async def _approve_comment_draft_in_cloud(client: Any, draft_id: str, text: str)
     if not draft_id:
         return "Which draft? Pass chat_id with the draft id from comment_drafts."
     status, body = await client.send_content_comment(draft_id, text)
-    if hosted_writes.is_needs_yes(status, body):
-        return hosted_writes.waits_for_yes(hosted_writes.COMMENT_WAITS_FOR_YES, body.get("expires_at"))
+    if hosted_writes.held_send(status, body):
+        return hosted_writes.held_send_words(body, hosted_writes.COMMENT_WAITS_FOR_YES)
     if status < 400 and body.get("success"):
         return "Reply sent."
     detail = str(body.get("error") or body.get("detail") or "").strip()
@@ -551,8 +551,8 @@ def _reply_reason_sentence(reason: str, recipient: str, name: str, expires_at: A
         return hosted_writes.reply_sending_paused()
     if reason == "linkedin_refused":
         return hosted_writes.REPLY_LINKEDIN_REFUSED
-    if reason == "needs_yes":
-        return hosted_writes.waits_for_yes(hosted_writes.REPLY_WAITS_FOR_YES, expires_at)
+    if hosted_writes.held_send(200, {"sent": False, "reason": reason}):
+        return hosted_writes.held_send_words({"expires_at": expires_at}, hosted_writes.REPLY_WAITS_FOR_YES)
     return hosted_writes.reply_failed()
 
 
@@ -563,6 +563,8 @@ async def reply_in_cloud(client: Any, chat_id: str, name: str, text: str) -> str
     if not chat_id and not name:
         return "Please provide a `chat_id` or `name` for the conversation to reply in."
     status, body = await client.inbox_reply(text, chat_id=chat_id, name=name)
+    if hosted_writes.held_send(status, body):
+        return hosted_writes.held_send_words(body, hosted_writes.REPLY_WAITS_FOR_YES)
     if status == 200:
         return _reply_reason_sentence(
             str(body.get("reason") or ""), str(body.get("recipient") or ""), name, body.get("expires_at"),

@@ -1066,6 +1066,17 @@ class BackendClient:
             except ValueError:
                 pass
             return {"success": False, "error": detail or "Google Calendar is not connected."}
+        if resp.status_code == 409:
+            # The cloud holds the invitation for the owner's yes (heylead-api #8575): hand the
+            # body back so book_meeting shows the cloud's words, not a raw 409.
+            from ..hosted_writes import held_send
+
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
+            if held_send(409, body):
+                return {"success": False, "held": body}
         if resp.status_code != 200:
             raise UnipileError(
                 f"Calendar booking failed: {resp.status_code} — {resp.text[:200]}"

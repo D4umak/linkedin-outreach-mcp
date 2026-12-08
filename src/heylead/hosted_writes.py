@@ -435,9 +435,40 @@ def waits_for_yes(template: str, expires_at: Any = None, now: float | None = Non
     return template.format(within=_within(expires_at, now))
 
 
-def is_needs_yes(status: int, body: Any) -> bool:
-    """The cloud's 409 for a held send: {"detail", "code": "needs_yes", "send_request_id", "expires_at"}."""
-    return status == 409 and isinstance(body, dict) and body.get("code") == "needs_yes"
+# The cloud's words for a request already confirmed (heylead-api send_yes.ALREADY_CONFIRMED_TEXT),
+# used only if its 409 ever comes without a detail.
+ALREADY_CONFIRMED = "This request was already confirmed. It was not sent a second time."
+_NEEDS_YES, _ALREADY_CONFIRMED = "needs_yes", "already_confirmed"
+
+
+def held_send(status: int, body: Any) -> str | None:
+    """"needs_yes" or "already_confirmed" when the cloud held this send, else None (heylead-api #8575).
+
+    Two shapes: a 409 ``{"detail", "code", "send_request_id", "expires_at"}`` from every held
+    route, and ``POST /inbox/reply``'s 200 ``{"sent": false, "reason": "needs_yes", "expires_at"}``.
+    Every client caller reads a hold through this, so none prints it as a failure.
+    """
+    if not isinstance(body, dict):
+        return None
+    if status == 409 and body.get("code") in (_NEEDS_YES, _ALREADY_CONFIRMED):
+        return str(body["code"])
+    if status == 200 and body.get("sent") is False and body.get("reason") == _NEEDS_YES:
+        return _NEEDS_YES
+    return None
+
+
+def held_send_words(body: dict[str, Any], waiting: str, now: float | None = None) -> str:
+    """What the person reads for a held send: the cloud's ``detail`` when it gave one.
+
+    The cloud words it by the workspace's mode, so it wins. ``waiting`` (one of the
+    *_WAITS_FOR_YES templates) is for an answer with no detail: today only /inbox/reply's 200.
+    """
+    detail = body.get("detail")
+    if isinstance(detail, str) and detail.strip():
+        return detail.strip()
+    if body.get("code") == _ALREADY_CONFIRMED:
+        return ALREADY_CONFIRMED
+    return waits_for_yes(waiting, body.get("expires_at"), now)
 
 
 def reply_failed(detail: str = "") -> str:

@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from .. import hosted_writes
+
 logger = logging.getLogger(__name__)
 
 ACTIONS = ("connect", "chats", "read", "queue", "outbox", "approve", "discard")
@@ -132,6 +134,8 @@ async def run_telegram(
     if not item_id:
         return "Error: item_id is required (from telegram(action='queue') or 'outbox')."
     code, body = await _call("POST", f"/telegram/outbox/{item_id}/{action}")
+    if hosted_writes.held_send(code, body):
+        return hosted_writes.held_send_words(body, hosted_writes.REPLY_WAITS_FOR_YES)
     if code != 200:
         if action == "approve" and code == 0 and isinstance(body, dict) and body.get("network_error"):
             return f"Not sent: network error talking to HeyLead ({body['network_error']}). Run telegram(action='outbox') to check message {item_id}: if it is still [held], it was not sent and you can run telegram(action='approve', item_id='{item_id}') again."
