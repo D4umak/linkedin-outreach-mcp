@@ -244,6 +244,10 @@ async def run_suggest_next_action(campaign_id: str = "") -> str:
             client = get_linkedin_client()
             try:
                 connected, msg = await client.verify_account(account_id)
+                from ..device_sign_in import SIGNED_OUT_MESSAGE, signed_out_now
+
+                if not connected and signed_out_now():
+                    return SIGNED_OUT_MESSAGE  # not LinkedIn's (guard 8, heylead-api#8592)
                 if not connected:
                     return (
                         "⚠️ **Priority 1: Reconnect LinkedIn Account**\n\n"

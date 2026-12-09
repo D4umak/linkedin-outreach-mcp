@@ -15,7 +15,9 @@ from typing import Any
 
 from ..db.async_bridge import run_db
 from ..ops_log import message_hash
+from ..constants import WHERE_TO_COPY
 from ..dashboard_links import page_url
+from ..device_sign_in import SignedOutError
 from .. import hosted_writes
 from ..hosted_writes import laptop_writes_refused
 from ..ai.inbound_qualifier import _classify_fast
@@ -129,6 +131,10 @@ async def _fetch_raw_chats(
                 params["cursor"] = cursor
             try:
                 resp = await client._retry_request("GET", url, params=params)
+            except SignedOutError as e:
+                # Before the catch-all, which would call it a connection error
+                # (guard 8, heylead-api#8592).
+                raise InboxError(str(e)) from e
             except Exception as e:
                 raise InboxError(f"Connection error fetching inbox: {e}") from e
         elif hasattr(client, "base_url") and hasattr(client, "_headers"):
@@ -144,6 +150,13 @@ async def _fetch_raw_chats(
         else:
             raise InboxError("No LinkedIn client available.")
 
+        if resp.status_code in (401, 403) and hasattr(client, "_retry_request"):
+            # The HeyLead backend refused this machine's sign-in; LinkedIn
+            # was never asked, so this is not a LinkedIn session.
+            raise InboxError(
+                f"HeyLead refused this machine's sign-in (HTTP {resp.status_code}). "
+                f"To sign in again, {WHERE_TO_COPY}"
+            )
         if resp.status_code in (401, 403):
             raise InboxError(
                 "LinkedIn session expired or unauthorized (HTTP "
@@ -947,4 +960,6 @@ async def _reply_conversation(
             f"> {text}"
         )
     error = result.get("error", "Unknown error")
+    if hosted_writes.held_in(result):
+        return f"⏳ **Message to {contact_name}**: {error}"
     return f"❌ **Failed to send message to {contact_name}**: {error}"

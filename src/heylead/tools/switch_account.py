@@ -275,6 +275,10 @@ async def run_switch_account_to(account_id: str) -> str:
     try:
         # Verify the account exists and is connected
         connected, status_msg = await client.verify_account(account_id)
+        from ..device_sign_in import SIGNED_OUT_MESSAGE, signed_out_now
+
+        if not connected and signed_out_now():
+            return SIGNED_OUT_MESSAGE  # not LinkedIn's (guard 8, heylead-api#8592)
         if not connected:
             return f"❌ Account `{account_id}` is not connected: {status_msg}"
 

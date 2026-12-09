@@ -47,6 +47,14 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.555 (2026-12-09)
+- Fix: a held brand post is asked once while its request lives and is not read as a refused image (api #9045 review round 2)
+- Fix: a held send reads as the cloud's words, not 'waits: <words>'; held follows and reactions are not Issues (api #9045 review round 1)
+- Fix: a send the proxy holds for the owner's yes reads as a wait and is not a daemon failure (api #9045)
+- incident note for the lost reporter upload (#9057)
+- Fix: Olnevi reporter keeps gcloud's error and rides out an IAP outage (#9057)
+- Refresh Desk inputs for Olnevi 0.50.5 candidate (desk 9996ff5)
+
 ## v0.10.554 (2026-12-08)
 - New: every client caller shows the cloud's words for a held send (#8575)
 - Fix: Olnevi reporter refreshes its checks token for every call (#9026)

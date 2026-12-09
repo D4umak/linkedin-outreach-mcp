@@ -10,6 +10,7 @@ real success vs skips vs permanent failures — not just "didn't crash".
 
 from __future__ import annotations
 
+from .. import device_sign_in, hosted_writes
 from ..hosted_writes import ensure_laptop_may_write
 import logging
 import re
@@ -490,6 +491,13 @@ async def _ensure_account_connected() -> tuple[bool, str]:
         return True, ""
 
 
+def _signed_out_here() -> bool:
+    """True when HeyLead signed out this machine's sign-in token (guard 8, heylead-api#8592)."""
+    from ..device_sign_in import signed_out_now
+
+    return signed_out_now()
+
+
 async def _check_exclusion(job: dict[str, Any]) -> str | None:
     """Skip jobs targeting contacts excluded from automation."""
     job_type = job.get("job_type", "")
@@ -619,6 +627,13 @@ async def execute_job(job: dict[str, Any]) -> str:
     # after the user completes OAuth.
     if job_type in _LINKEDIN_JOB_TYPES:
         ok, msg = await _ensure_account_connected()
+        if not ok and _signed_out_here():
+            # HeyLead signed this machine out (guard 8, heylead-api#8592):
+            # LinkedIn was never asked, so never call it disconnected.
+            return _emit_job(JobResult(
+                outcome="deferred",
+                message=f"Deferred: {device_sign_in.SIGNED_OUT_MESSAGE}",
+            ))
         if not ok:
             return _emit_job(JobResult(
                 outcome="deferred",
@@ -2693,6 +2708,9 @@ async def _execute_partner_reminder(job: dict[str, Any]) -> str:
                 await db.advance_partner_followup(partner["id"])
                 sent += 1
                 logger.info("Partner reminder sent: %s (#%d)", partner.get("id", ""), count)
+            elif hosted_writes.held_in(result):
+                # Held for the owner's yes (heylead-api #9045): a wait, not a failure.
+                logger.info("Partner reminder %s waits for the owner's yes", partner.get("id", ""))
             else:
                 logger.warning(
                     "Partner reminder email failed for %s: %s",
@@ -2752,6 +2770,8 @@ async def _execute_daily_digest(job: dict[str, Any]) -> str:
                 # has that the job actually works.
                 if (send_result or {}).get("success"):
                     logger.info("Scheduler: daily digest emailed to %s", user_email)
+                elif hosted_writes.held_in(send_result):
+                    logger.info("Scheduler: daily digest waits for the owner's yes")
                 else:
                     logger.warning(
                         "Scheduler: digest NOT delivered to %s: %s",

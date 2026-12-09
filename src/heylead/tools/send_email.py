@@ -102,6 +102,10 @@ async def run_send_email(
         return f"Sent via Unipile to {to}{suffix}"
 
     err = result.get("error") or "send failed"
+    from .. import hosted_writes
+
+    if hosted_writes.held_in(result):
+        return err
     url = result.get("connect_url") or ""
     msg = f"Could not send via Unipile: {err}"
     if url:

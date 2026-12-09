@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from .campaign_naming import cut_at_word
 
+from .. import hosted_writes
 from ..hosted_writes import ensure_laptop_may_write
 import logging
 import time
@@ -265,6 +266,11 @@ async def send_discovery_dms() -> str:
             "company": signal.get("sender_company", ""),
         }
 
+        if hosted_writes.hold_alive(f"inbound:{signal['id']}"):
+            # Held by the cloud for the owner's yes (heylead-api #9045): do not ask again.
+            skipped += 1
+            continue
+
         qual = InboundQualification(
             intent=intent,
             matched_icp_id=signal.get("matched_icp_id"),
@@ -302,6 +308,13 @@ async def send_discovery_dms() -> str:
                             chat_id=chat_id,
                             text=dm_text,
                         )
+                        if hosted_writes.held_in(result):
+                            # A wait, not a failed attempt: no dm_attempts, no retry.
+                            hosted_writes.remember_hold(
+                                f"inbound:{signal['id']}", result.get("expires_at"),
+                            )
+                            skipped += 1
+                            continue
                         if result.get("success"):
                             # Verify the DM was actually delivered
                             dm_verified = await client.verify_message_sent(

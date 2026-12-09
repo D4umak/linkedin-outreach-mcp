@@ -507,7 +507,10 @@ async def _show_overview(offline: bool = False) -> str:
         from ..linkedin import get_account_id, get_linkedin_client
         from ..linkedin.backend_client import BackendClient
         _acct = await run_db(get_account_id)
-        if _acct:
+        # A lapsed sign-in already led the reply with its own notice; asking
+        # the backend with that token would only call it LinkedIn's fault
+        # (guard 8, heylead-api#8592).
+        if _acct and not config.sign_in_lapsed():
             _client = get_linkedin_client()
             try:
                 _ok, _msg = await _client.verify_account(_acct)

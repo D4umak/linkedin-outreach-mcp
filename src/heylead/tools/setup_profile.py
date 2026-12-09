@@ -76,6 +76,9 @@ async def _check_backend_token(backend_url: str, jwt: str) -> tuple[str | None, 
 
     - ``(None, me)`` — the backend accepted it; ``me`` is its /api/v1/auth/me
       body (account bindings and the org the token resolves to).
+    - ``("signed_out", {})`` — 401 ``code: signed_out``: the token belongs
+      to a machine HeyLead signed out on heylead.dev (guard 8,
+      heylead-api#8592). Not "expired": that token never works again.
     - ``("rejected", {})`` — the backend refused the token: 401 or 403 only.
     - ``("unreachable", {})`` — no answer about the token came back: a
       transport error, a 5xx, a 429, a redirect, any other status, or a 200
@@ -103,6 +106,11 @@ async def _check_backend_token(backend_url: str, jwt: str) -> tuple[str | None, 
     except httpx.HTTPError as e:
         logger.warning("Could not check a backend token: %r", e)
         return "unreachable", {}
+    from ..device_sign_in import note_if_signed_out
+
+    if note_if_signed_out(resp):
+        logger.info("Backend refused a token: its machine was signed out")
+        return "signed_out", {}
     if resp.status_code in (401, 403):
         logger.info("Backend refused a token (HTTP %s)", resp.status_code)
         return "rejected", {}
@@ -202,6 +210,15 @@ async def run_setup_profile(
         if pair_changed:
             problem, me = await _check_backend_token(target_url, new_jwt)
             named_a_workspace = problem is None
+            if problem == "signed_out":
+                kept = (
+                    "and your existing setup is unchanged"
+                    if has_setup else "so it wasn't saved"
+                )
+                return (
+                    "❌ That token is from a sign-in HeyLead ended on heylead.dev, "
+                    f"{kept}.\n\nTo sign in, {WHERE_TO_COPY}"
+                )
             if problem == "rejected":
                 if has_setup:
                     return (
@@ -320,6 +337,12 @@ async def _setup_backend_mode() -> str:
             connected, status_msg = await client.verify_account(stored_account_id)
             if connected:
                 return await _fetch_and_analyze(client, stored_account_id)
+            from ..device_sign_in import SIGNED_OUT_MESSAGE, signed_out_now
+
+            if signed_out_now():
+                # HeyLead refused this machine, not LinkedIn: keep the stored
+                # account (guard 8, heylead-api#8592).
+                return SIGNED_OUT_MESSAGE
             else:
                 logger.info(f"Stored account no longer connected: {status_msg}")
                 await run_db(set_account_id, None)

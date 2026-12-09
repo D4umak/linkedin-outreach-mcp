@@ -56,6 +56,16 @@ def not_signed_in_reply(outcome: str) -> str:
     reads the same sentence and then that self-hosting was removed
     (heylead-api#2320).
     """
+    from .device_sign_in import signed_out_now
+
+    if signed_out_now():
+        # HeyLead refused this machine's token on purpose (guard 8,
+        # heylead-api#8592): say so, never "expired", never LinkedIn.
+        return (
+            f"This machine was signed out of HeyLead on heylead.dev, so {outcome}. "
+            "HeyLead sends from the cloud, never from this machine. "
+            f"To use HeyLead here again, {constants.WHERE_TO_COPY}"
+        )
     reply = (
         f"You're not signed in to HeyLead on this machine, so {outcome}. "
         "HeyLead sends from the cloud, never from this machine. "
@@ -469,6 +479,48 @@ def held_send_words(body: dict[str, Any], waiting: str, now: float | None = None
     if body.get("code") == _ALREADY_CONFIRMED:
         return ALREADY_CONFIRMED
     return waits_for_yes(waiting, body.get("expires_at"), now)
+
+
+# ── a held send from the daemon's side (heylead-api #9045) ──
+#
+# A self-hosted daemon's scheduled sends go through the proxy, which holds them in a workspace
+# that needs the owner's yes. A hold is a wait, not a failure: no retry, no failure count, no
+# backoff, and the next tick does not ask again while the request lives. The cloud stores
+# nothing new for a second ask, so this memory is per process and a restart only asks once more.
+
+_HOLD_FALLBACK_SECONDS = 600
+_holds: dict[str, float] = {}
+
+
+def remember_hold(key: str, expires_at: Any = None, now: float | None = None) -> None:
+    import time
+
+    clock = time.time() if now is None else now
+    try:
+        until = float(expires_at)
+    except (TypeError, ValueError):
+        until = clock + _HOLD_FALLBACK_SECONDS
+    _holds[key] = until if until > clock else clock + _HOLD_FALLBACK_SECONDS
+
+
+def hold_alive(key: str, now: float | None = None) -> bool:
+    """True while a send held for ``key`` still waits for the owner's yes."""
+    import time
+
+    until = _holds.get(key)
+    if until is None:
+        return False
+    if until <= (time.time() if now is None else now):
+        _holds.pop(key, None)
+        return False
+    return True
+
+
+def held_in(result: Any) -> str | None:
+    """The hold code a BackendClient send result carries (``"held"``), else None."""
+    if isinstance(result, dict) and result.get("held") in (_NEEDS_YES, _ALREADY_CONFIRMED):
+        return str(result["held"])
+    return None
 
 
 def reply_failed(detail: str = "") -> str:

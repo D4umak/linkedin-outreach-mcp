@@ -26,6 +26,12 @@ from .api_metrics import api_metrics
 from .relations import RelationsPage
 from .search_traffic import SearchTraffic
 from .headline_split import company_from_headline, split_headline
+from ..device_sign_in import (
+    DEVICE_NAME_HEADER,
+    EVENT_HOOKS,
+    SignedOutError,
+    device_name_header_value,
+)
 from .unipile import (
     ChatLookupUnavailable,
     detect_reshare,
@@ -328,6 +334,35 @@ def _refusal_detail(resp: httpx.Response) -> str:
     return ""
 
 
+def _held_result(
+    resp: httpx.Response, result: dict[str, Any], waiting: str | None = None,
+) -> bool:
+    """Fold a held send into *result*; True when the cloud held it (heylead-api #9045).
+
+    The proxy answers 409 ``{"detail", "code": "needs_yes" | "already_confirmed", ...}`` for a
+    send that waits for the owner's yes. That is a wait: ``error`` carries the cloud's own
+    words (it wins; the template is only for a hold with no detail), ``held`` carries the code
+    and ``expires_at`` the time left, so a daemon can tell it from a failure. A 409 with no
+    such ``code`` returns False and is handled as before.
+    """
+    from ..hosted_writes import REPLY_WAITS_FOR_YES, held_send, held_send_words
+
+    if resp.status_code != 409:
+        return False
+    try:
+        body = resp.json()
+    except ValueError:
+        return False
+    code = held_send(409, body)
+    if not code:
+        return False
+    result["success"] = False
+    result["error"] = held_send_words(body, waiting or REPLY_WAITS_FOR_YES)
+    result["held"] = code
+    result["expires_at"] = body.get("expires_at")
+    return True
+
+
 def _proxy_refusal_message(
     resp: httpx.Response, fallback_400: str = _NO_LINKEDIN_SHORT,
 ) -> str | None:
@@ -590,7 +625,10 @@ class BackendClient:
     def __init__(self, backend_url: str, jwt_token: str) -> None:
         self.base_url = backend_url.rstrip("/")
         self.jwt_token = jwt_token
-        self._client = httpx.AsyncClient(timeout=_TIMEOUT)
+        # The hook turns a 401 ``code: signed_out`` into SignedOutError at
+        # every call site at once, before each site's own "JWT expired" branch
+        # reads the status (guard 8, heylead-api#8592).
+        self._client = httpx.AsyncClient(timeout=_TIMEOUT, event_hooks=EVENT_HOOKS)
         # Monotonic time until which the seat behind this token has no profile
         # lookups left (#3006). One per client, not per account_id: the proxy
         # bills the token's seat and ignores the identifier a caller passes.
@@ -621,6 +659,11 @@ class BackendClient:
             "Accept": "application/json",
             "X-HeyLead-Client": f"heylead/{__version__}",
         }
+        # The machine's name for heylead.dev's device list; the server keeps
+        # the first one per token and ignores the rest (#8592 criterion 8).
+        device_name = device_name_header_value()
+        if device_name:
+            headers[DEVICE_NAME_HEADER] = device_name
         from ..config import get_active_org_id
         org_id = get_active_org_id()
         if org_id:
@@ -988,6 +1031,10 @@ class BackendClient:
             resp.raise_for_status()
             data = _ensure_dict(resp.json())
             return interpret_account_status(data)
+        except SignedOutError as e:
+            # Not a LinkedIn problem: callers check sign_in_lapsed() before
+            # they call a False here "LinkedIn disconnected".
+            return False, str(e)
         except Exception as e:
             return False, f"Verification error: {e}"
 
@@ -2009,6 +2056,8 @@ class BackendClient:
             if resp.status_code == 401:
                 result["error"] = "Backend JWT expired."
                 return result
+            if _held_result(resp, result):
+                return result
             refusal = _proxy_refusal_message(resp)
             if refusal is not None:
                 result["error"] = refusal
@@ -2070,6 +2119,8 @@ class BackendClient:
             )
             if resp.status_code == 401:
                 result["error"] = "Backend JWT expired."
+                return result
+            if _held_result(resp, result):
                 return result
             refusal = _proxy_refusal_message(resp)
             if refusal is not None:
@@ -2499,6 +2550,8 @@ class BackendClient:
                         post_id, urn_class,
                     )
                     continue
+                if _held_result(resp, result):
+                    return result
                 if resp.status_code >= 400:
                     resp.raise_for_status()
                 data = _ensure_dict(resp.json())
@@ -2533,6 +2586,8 @@ class BackendClient:
             resp = await self._retry_request("POST", url, json=payload)
             if resp.status_code == 401:
                 result["error"] = "Backend JWT expired."
+                return result
+            if _held_result(resp, result):
                 return result
             resp.raise_for_status()
             data = _ensure_dict(resp.json())
@@ -3315,6 +3370,8 @@ class BackendClient:
             if resp.status_code == 401:
                 result["error"] = "Backend JWT expired."
                 return result
+            if _held_result(resp, result):
+                return result
             if resp.status_code in (200, 201, 204):
                 result["success"] = True
             elif resp.status_code == 404:
@@ -3354,6 +3411,8 @@ class BackendClient:
             resp = await self._retry_request("POST", url, json=payload)
             if resp.status_code == 401:
                 result["error"] = "Backend JWT expired."
+                return result
+            if _held_result(resp, result):
                 return result
             refusal = _proxy_refusal_message(resp)
             if refusal is not None:
@@ -3729,6 +3788,8 @@ class BackendClient:
         result: dict[str, Any] = {"success": False, "email_id": "", "error": ""}
         try:
             resp = await self._retry_request("POST", url, json=payload, no_retry=True)
+            if _held_result(resp, result):
+                return result
             if resp.status_code in (200, 201):
                 data = _ensure_dict(resp.json())
                 result["success"] = True
@@ -4832,6 +4893,9 @@ class BackendClient:
             if resp.status_code in (200, 201):
                 data = _ensure_dict(resp.json())
                 return {"success": data.get("success", True), "error": ""}
+            held: dict[str, Any] = {}
+            if _held_result(resp, held):
+                return held
             return {"success": False, "error": f"Backend returned {resp.status_code}: {resp.text[:200]}"}
         except Exception as e:
             return {"success": False, "error": f"Backend request failed: {e}"}
@@ -4850,6 +4914,9 @@ class BackendClient:
             if resp.status_code in (200, 201):
                 data = _ensure_dict(resp.json())
                 return {"success": data.get("success", True), "error": ""}
+            held: dict[str, Any] = {}
+            if _held_result(resp, held):
+                return held
             return {"success": False, "error": f"Backend returned {resp.status_code}: {resp.text[:200]}"}
         except Exception as e:
             return {"success": False, "error": f"Backend request failed: {e}"}
@@ -4874,6 +4941,9 @@ class BackendClient:
             if resp.status_code in (200, 201):
                 data = _ensure_dict(resp.json())
                 return {"success": data.get("success", True), "error": ""}
+            held: dict[str, Any] = {}
+            if _held_result(resp, held):
+                return held
             return {"success": False, "error": f"Backend returned {resp.status_code}: {resp.text[:200]}"}
         except Exception as e:
             return {"success": False, "error": f"Backend request failed: {e}"}
@@ -4898,6 +4968,9 @@ class BackendClient:
             if resp.status_code in (200, 201):
                 data = _ensure_dict(resp.json())
                 return {"success": data.get("success", True), "error": ""}
+            held: dict[str, Any] = {}
+            if _held_result(resp, held):
+                return held
             return {"success": False, "error": f"Backend returned {resp.status_code}: {resp.text[:200]}"}
         except Exception as e:
             return {"success": False, "error": f"Backend request failed: {e}"}
@@ -4917,6 +4990,9 @@ class BackendClient:
             if resp.status_code in (200, 201):
                 data = _ensure_dict(resp.json())
                 return {"success": data.get("success", True), "error": ""}
+            held: dict[str, Any] = {}
+            if _held_result(resp, held):
+                return held
             return {"success": False, "error": f"Backend returned {resp.status_code}: {resp.text[:200]}"}
         except Exception as e:
             return {"success": False, "error": f"Backend request failed: {e}"}
@@ -5266,6 +5342,11 @@ class BackendClient:
                 )
             if resp.status_code == 429:
                 _raise_rate_limit(resp)
+            from ..hosted_writes import POST_WAITS_FOR_YES
+
+            held: dict[str, Any] = {"post_id": ""}
+            if _held_result(resp, held, POST_WAITS_FOR_YES):
+                return held
             resp.raise_for_status()
             data = _ensure_dict(resp.json())
             return {"success": True, "post_id": data.get("id") or data.get("post_id") or "", "error": ""}

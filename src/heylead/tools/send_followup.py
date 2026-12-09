@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from heylead.services.booking_links import booking_context
 
-from .. import facts
+from .. import facts, hosted_writes
 from ..hosted_writes import ensure_laptop_may_write
 from ..services.campaign_naming import cut_at_word
 
@@ -853,6 +853,13 @@ async def run_send_followup(
         except Exception as e:
             logger.error("Failed to release follow-up claim for %s: %s", outreach_id, e)
 
+    # A send the cloud holds for the owner's yes is a wait (heylead-api #9045): do not ask again
+    # while that request lives.
+    if hosted_writes.hold_alive(f"followup:{outreach_id}"):
+        await _release_followup_claim()
+        await client.close()
+        return hosted_writes.held_send_words({}, hosted_writes.REPLY_WAITS_FOR_YES)
+
     # ── EMAIL FOLLOW-UP PATH ──
     outreach_record = await db.get_outreach(outreach_id)
     outreach_channel = (outreach_record or {}).get("channel", "linkedin")
@@ -1104,6 +1111,13 @@ async def run_send_followup(
         await client.close()
         await _release_followup_claim()
         error = send_result.get("error", "Unknown error")
+        if hosted_writes.held_in(send_result):
+            hosted_writes.remember_hold(f"followup:{outreach_id}", send_result.get("expires_at"))
+            await db.log_action(
+                "followup_held", outreach_id=outreach_id, result="waiting",
+                details={"held": send_result["held"]},
+            )
+            return f"Follow-up to {prospect_name}: {error}"
         await db.log_action(
             "followup_failed",
             outreach_id=outreach_id,
@@ -1244,6 +1258,15 @@ async def _send_email_followup(
             return await _record_followup_success()
 
         error = result.get("error", "Unknown error")
+        if hosted_writes.held_in(result):
+            # Held for the owner's yes: nothing was sent and nothing failed. Status stays
+            # as it is so the caller releases the claim, like a known miss.
+            hosted_writes.remember_hold(f"followup:{outreach_id}", result.get("expires_at"))
+            await db.log_action(
+                "email_followup_held", outreach_id=outreach_id, result="waiting",
+                details={"held": result["held"], "channel": "email"},
+            )
+            return f"Email follow-up to {prospect_name}: {error}"
         if email_send_known_denied(result):
             # Known miss — leave status alone so the caller can release
             # sending_followup back to connected and retry later.

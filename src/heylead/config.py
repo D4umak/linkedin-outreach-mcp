@@ -724,6 +724,11 @@ def sign_in_lapsed() -> str:
         if is_backend_mode():
             return ""
         return "no sign-in token could be read"
+    # Before expiry: a signed-out token may also have expired, and only the
+    # sign-out says why refreshing will not help (guard 8, heylead-api#8592).
+    from .device_sign_in import SIGNED_OUT_REASON, token_signed_out
+    if token_signed_out(jwt):
+        return SIGNED_OUT_REASON
     if backend_jwt_expired(jwt):
         return "the sign-in token expired"
     return ""

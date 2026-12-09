@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from heylead.services.booking_links import booking_context, offered_link
 
-from .. import facts
+from .. import facts, hosted_writes
 from ..hosted_writes import ensure_laptop_may_write
 from ..services.campaign_naming import cut_at_word
 
@@ -1052,6 +1052,11 @@ async def run_reply_to_prospect(
         )
     else:
         error = send_result.get("error", "Unknown error")
+        if hosted_writes.held_in(send_result):
+            # Held for the owner's yes (heylead-api #9045): a wait, so no reply_failed row.
+            await run_db(log_action, "reply_held", outreach_id=outreach_id,
+                result="waiting", details={"held": send_result["held"]},)
+            return f"Reply to {prospect_name}: {error}"
         await run_db(log_action, "reply_failed",
             outreach_id=outreach_id,
             result="error",

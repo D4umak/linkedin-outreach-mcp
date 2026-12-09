@@ -7,6 +7,7 @@ inbound pipeline (classify → send discovery DM).
 
 from __future__ import annotations
 
+from .. import hosted_writes
 from ..hosted_writes import backfill_sending_refused, ensure_laptop_may_write, laptop_writes_refused
 from ..services.campaign_naming import cut_at_word
 
@@ -340,6 +341,10 @@ async def _send_classified_signals(
                 )
                 lines.append(f"- **{sender_name}**: sent DM")
                 sent += 1
+            elif hosted_writes.held_in(result):
+                # Held for the owner's yes (heylead-api #9045): a wait, not a failure.
+                lines.append(f"- {sender_name}: {result.get('error')}")
+                skipped += 1
             else:
                 error_msg = result.get("error", "unknown error")
                 logger.warning(
@@ -905,6 +910,9 @@ async def _backfill(
                 )
                 lines.append(f"- **{item.get('sender_name')}**: sent DM")
                 sent += 1
+            elif hosted_writes.held_in(result):
+                lines.append(f"- {item.get('sender_name')}: {result.get('error')}")
+                skipped += 1
             else:
                 error_msg = result.get("error", "unknown error")
                 logger.warning(

@@ -186,6 +186,23 @@ class BackendAuthError(Exception):
     pass
 
 
+def _auth_refused(resp: httpx.Response) -> BackendAuthError:
+    """The error for a backend 401/403, the one place cloud_sync words it.
+
+    A 401 ``code: signed_out`` means HeyLead signed this machine out on
+    heylead.dev (guard 8, heylead-api#8592): the token is noted so every
+    surface that reads ``config.sign_in_lapsed()`` says so, and the error
+    carries the signed-out words. Anything else keeps the old words.
+    """
+    from ..device_sign_in import SIGNED_OUT_MESSAGE, note_if_signed_out
+
+    if note_if_signed_out(resp):
+        return BackendAuthError(SIGNED_OUT_MESSAGE)
+    return BackendAuthError(
+        "Backend returned %d — JWT expired or invalid." % resp.status_code
+    )
+
+
 def _headers() -> dict[str, str]:
     """Build auth headers for backend API calls."""
     _, jwt = config.get_backend_config()
@@ -993,7 +1010,14 @@ def _pull_freshness_lines() -> list[str]:
             "scheduler is still sending, but its replies and status changes "
             "are not reaching this machine."
         )
-        if "401" in message or "403" in message or "expired" in message.lower():
+        from ..device_sign_in import signed_out_now
+
+        if signed_out_now():
+            lines.append(
+                "   └── This machine was signed out of HeyLead on heylead.dev. "
+                f"To use HeyLead here again, {constants.WHERE_TO_COPY}"
+            )
+        elif "401" in message or "403" in message or "expired" in message.lower():
             lines.append(
                 "   └── Your session expired. Sign in again at "
                 "https://heylead.dev/auth/login-url and re-run setup_profile "
@@ -2825,14 +2849,16 @@ async def pull_changes(since: int) -> dict[str, Any]:
                 # Recorded before raising: the caller may or may not catch this
                 # (the sync loop used to swallow it), and the whole point is
                 # that a session which stopped working is never silent.
+                refused = _auth_refused(e.response)
+                from ..device_sign_in import signed_out_now
+
                 await run_db(
                     _record_pull,
-                    f"Pull failed: HTTP {e.response.status_code} — JWT expired or invalid.",
+                    "Pull failed: this machine was signed out of HeyLead."
+                    if signed_out_now()
+                    else f"Pull failed: HTTP {e.response.status_code} — JWT expired or invalid.",
                 )
-                raise BackendAuthError(
-                    "Backend returned %d — JWT expired or invalid."
-                    % e.response.status_code
-                )
+                raise refused
             logger.error("Pull changes HTTP error: %s", e.response.status_code)
             failure = f"Pull failed: HTTP {e.response.status_code}"
             await run_db(_record_pull, failure)
@@ -3573,9 +3599,7 @@ async def request_hosted_json(
             headers=_headers(),
         )
         if resp.status_code in (401, 403):
-            raise BackendAuthError(
-                "Backend returned %d — JWT expired or invalid." % resp.status_code
-            )
+            raise _auth_refused(resp)
         resp.raise_for_status()
         payload = resp.json()
         return payload if isinstance(payload, dict) else {"value": payload}
@@ -3654,10 +3678,7 @@ async def fetch_live_stats() -> dict[str, Any] | None:
             return resp.json()
         except httpx.HTTPStatusError as e:
             if e.response.status_code in (401, 403):
-                raise BackendAuthError(
-                    "Backend returned %d — JWT expired or invalid."
-                    % e.response.status_code
-                )
+                raise _auth_refused(e.response)
             logger.warning("Live stats HTTP error: %s", e.response.status_code)
             return None
         except httpx.HTTPError as e:

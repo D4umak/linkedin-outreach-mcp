@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from heylead.services.booking_links import booking_context
 
+from .. import hosted_writes
 from ..hosted_writes import ensure_laptop_may_write
 import json
 import logging
@@ -1141,7 +1142,14 @@ async def _act_on_messages(client: Any, account_id: str) -> str:
 
         # For medium confidence DMs, send a reaction first
         message_id = signal.get("message_id", "")
-        if message_id and 0.4 <= confidence < 0.7:
+        if hosted_writes.hold_alive(f"inbound:{signal['id']}"):
+            # A reply the cloud holds for the owner's yes still waits (heylead-api #9045).
+            skipped += 1
+            continue
+        if (
+            message_id and 0.4 <= confidence < 0.7
+            and not hosted_writes.hold_alive(f"inbound-react:{signal['id']}")
+        ):
             try:
                 ensure_laptop_may_write("add_message_reaction")
                 react_result = await client.add_message_reaction(
@@ -1150,6 +1158,10 @@ async def _act_on_messages(client: Any, account_id: str) -> str:
                 if react_result.get("success"):
                     await run_db(
                         update_inbound_signal, signal["id"], reaction_sent=1,
+                    )
+                elif hosted_writes.held_in(react_result):
+                    hosted_writes.remember_hold(
+                        f"inbound-react:{signal['id']}", react_result.get("expires_at"),
                     )
             except Exception as e:
                 logger.debug("Reaction failed for message %s: %s (continuing)", message_id, e)
@@ -1512,6 +1524,10 @@ async def _send_discovery_dm(
         if not can:
             return "capped"
 
+        # A reply the cloud holds for the owner's yes waits; do not ask again while it lives.
+        if hosted_writes.hold_alive(f"inbound:{signal['id']}"):
+            return "held"
+
         if chat_id:
             ensure_laptop_may_write("send_message")
             result = await client.send_message(
@@ -1561,6 +1577,12 @@ async def _send_discovery_dm(
                 },
             )
             return "sent"
+
+        if hosted_writes.held_in(result):
+            # Held for the owner's yes (heylead-api #9045): a wait, not a failed attempt. No
+            # dm_attempts, no retry; the signal stays live for when the yes lands or it lapses.
+            hosted_writes.remember_hold(f"inbound:{signal['id']}", result.get("expires_at"))
+            return "held"
 
         err = str(result.get("error") or "").lower()
         if (

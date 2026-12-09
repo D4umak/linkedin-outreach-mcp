@@ -693,8 +693,8 @@ def _image_was_rejected(result: dict[str, Any]) -> bool:
     httpx error reads "Client error '400 Bad Request' ...". A timeout, a 5xx,
     a block or a disconnected account is not a refusal of the image.
     """
-    if result.get("blocked") or result.get("auth_error"):
-        return False
+    if result.get("blocked") or result.get("auth_error") or hosted_writes.held_in(result):
+        return False  # a hold is a wait for the owner's yes, not a refusal of the image
     import re
 
     return bool(re.search(r"\b4(?!01|03|29)\d\d\b", str(result.get("error", ""))))
@@ -702,6 +702,10 @@ def _image_was_rejected(result: dict[str, Any]) -> bool:
 
 async def _execute_post_action(action: dict[str, Any], action_id: str, account_id: str) -> str:
     """Generate and auto-publish a LinkedIn post."""
+    # A post the cloud holds for the owner's yes is a wait (heylead-api #9045): while that
+    # request lives the plan action does not generate or ask again.
+    if hosted_writes.hold_alive(f"brand-post:{action_id}"):
+        return hosted_writes.held_send_words({}, hosted_writes.POST_WAITS_FOR_YES)
     topic = action.get("topic", action.get("description", ""))
     tone = action.get("tone", "thought-leader")
     if not topic:
@@ -885,6 +889,9 @@ Return ONLY the post text, nothing else."""
             )
         else:
             error = result.get("error", "Unknown error")
+            if hosted_writes.held_in(result):
+                hosted_writes.remember_hold(f"brand-post:{action_id}", result.get("expires_at"))
+                return f"Post generated. {error}\n\nDraft:\n{post_text}"
             return f"Post generated but publish failed: {error}\n\nDraft:\n{post_text}"
     except Exception as e:
         return f"Post generated but publish failed: {e}\n\nDraft:\n{post_text}"
@@ -1054,6 +1061,7 @@ async def _execute_engagement_action(
 
     results: list[str] = []
     errors: list[str] = []
+    waits: list[str] = []  # held for the owner's yes (heylead-api #9045): not issues
     count = 0
 
     try:
@@ -1118,7 +1126,7 @@ async def _execute_engagement_action(
                     else:
                         err = follow_result.get("error", "unknown error")
                         logger.warning("Follow failed for %s: %s", post["author"], err)
-                        errors.append(f"Follow failed ({post['author']}): {err}")
+                        (waits if hosted_writes.held_in(follow_result) else errors).append(f"{post['author']}: {err}" if hosted_writes.held_in(follow_result) else f"Follow failed ({post['author']}): {err}")
                 except Exception as e:
                     errors.append(f"Follow failed ({post['author']}): {e}")
                 continue
@@ -1147,7 +1155,7 @@ async def _execute_engagement_action(
                     else:
                         err = react_result.get("error", "unknown error")
                         logger.warning("React failed for %s: %s", post["author"], err)
-                        errors.append(f"React failed ({post['author']}): {err}")
+                        (waits if hosted_writes.held_in(react_result) else errors).append(f"{post['author']}: {err}" if hosted_writes.held_in(react_result) else f"React failed ({post['author']}): {err}")
                 except Exception as e:
                     errors.append(f"React failed ({post['author']}): {e}")
                 continue
@@ -1249,7 +1257,7 @@ Return ONLY the comment text."""
                         count += 1
                     else:
                         err = fallback_result.get("error", "unknown error")
-                        errors.append(f"React fallback failed ({post['author']}): {err}")
+                        (waits if hosted_writes.held_in(fallback_result) else errors).append(f"{post['author']}: {err}" if hosted_writes.held_in(fallback_result) else f"React fallback failed ({post['author']}): {err}")
             except Exception as e:
                 # Fallback to reaction on any error
                 try:
@@ -1274,7 +1282,7 @@ Return ONLY the comment text."""
                         count += 1
                     else:
                         err = fallback_result.get("error", "unknown error")
-                        errors.append(f"Engage failed ({post['author']}): {err}")
+                        (waits if hosted_writes.held_in(fallback_result) else errors).append(f"{post['author']}: {err}" if hosted_writes.held_in(fallback_result) else f"Engage failed ({post['author']}): {err}")
                 except Exception as fallback_err:
                     errors.append(f"Engage failed ({post['author']}): {e}; fallback also failed: {fallback_err}")
 
@@ -1306,6 +1314,11 @@ Return ONLY the comment text."""
         lines.append("Actions taken:")
         for r in results:
             lines.append(f"  ✅ {r}")
+        lines.append("")
+
+    if waits:
+        for w in waits[:3]:
+            lines.append(f"  ⏳ {w}")
         lines.append("")
 
     if errors:
