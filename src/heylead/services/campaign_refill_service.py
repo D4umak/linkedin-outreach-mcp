@@ -319,10 +319,15 @@ async def _enrich_campaign(
 
     local_prospects: list[dict] = []
 
-    # Tier A: Person-level data, ready to score
-    tier_a = [lambda: _collect_from_global_contacts(campaign_id)]
+    # Tier A: Person-level data, ready to score. None of it for a
+    # connections-only campaign: the global contact store holds strangers
+    # (a lookup, a past search), and that campaign writes only to the
+    # owner's connections, which Tier B's connections table supplies
+    # (D4umak/heylead-api#9456).
+    tier_a = []
     if not is_connections_only:
         tier_a += [
+            lambda: _collect_from_global_contacts(campaign_id),
             lambda: _collect_from_below_threshold_signals(),
             lambda: _collect_from_job_changers(),
             lambda: _collect_from_signal_accounts(),

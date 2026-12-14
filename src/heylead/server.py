@@ -47,6 +47,10 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.557 (2026-12-14)
+- Fix: a connections-only campaign reads only the owner's connections (api #9456)
+- Fix: prod_read brings its own psycopg2 through uv (api #9460)
+
 ## v0.10.556 (2026-12-14)
 - consolidate tests and trim comments under the queue's size cap (api #8576)
 - Fix: message press link line names the owner's passkey (api #8576)
