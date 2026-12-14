@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 
-from .. import config, constants, facts
+from .. import config, constants, facts, switch_press
 from ..ai.copywriter.provenance import Provenance
 from ..db import queries, signal_queries
 from ..db.async_bridge import run_db
@@ -186,7 +186,16 @@ class BackendAuthError(Exception):
     pass
 
 
-def _auth_refused(resp: httpx.Response) -> BackendAuthError:
+class SwitchPressRefused(Exception):
+    """A 403 press refusal on a generic hosted route (#8576): the token is fine,
+    so NOT a BackendAuthError, whose every catch says sign in. ``refusal`` is the body."""
+
+    def __init__(self, refusal: dict):
+        super().__init__(switch_press.refusal_words(refusal, switch_route=False))
+        self.refusal = refusal
+
+
+def _auth_refused(resp: httpx.Response) -> Exception:
     """The error for a backend 401/403, the one place cloud_sync words it.
 
     A 401 ``code: signed_out`` means HeyLead signed this machine out on
@@ -198,6 +207,10 @@ def _auth_refused(resp: httpx.Response) -> BackendAuthError:
 
     if note_if_signed_out(resp):
         return BackendAuthError(SIGNED_OUT_MESSAGE)
+    refusal = switch_press.refusal_from_response(resp)
+    if refusal:
+        # A press refusal is not a sign-in problem (heylead-api#8576).
+        return SwitchPressRefused(refusal)
     return BackendAuthError(
         "Backend returned %d — JWT expired or invalid." % resp.status_code
     )
@@ -506,6 +519,9 @@ def record_cloud_scheduler_state(
     rather than be recorded as a "no". A toggle that only knows ``enabled``
     keeps the last heartbeat so a status-less refresh does not wipe it.
     """
+    if enabled:
+        # The cloud shows the switch on: the owner pressed (heylead-api#8576).
+        switch_press.clear(switch_press.scheduler_key())
     stored = queries.get_setting(_CLOUD_STATE_SETTING, {})
     if not isinstance(stored, dict):
         stored = {}
@@ -1017,7 +1033,10 @@ def _pull_freshness_lines() -> list[str]:
                 "   └── This machine was signed out of HeyLead on heylead.dev. "
                 f"To use HeyLead here again, {constants.WHERE_TO_COPY}"
             )
-        elif "401" in message or "403" in message or "expired" in message.lower():
+        elif not message.startswith("Pull refused:") and (
+            "401" in message or "403" in message or "expired" in message.lower()
+        ):
+            # A press refusal ("Pull refused: ...") is not an expired session.
             lines.append(
                 "   └── Your session expired. Sign in again at "
                 "https://heylead.dev/auth/login-url and re-run setup_profile "
@@ -1432,6 +1451,12 @@ async def sync_to_cloud(
             c for c in all_campaigns
             if c.get("mode") == "autopilot" and c.get("status") in ("active", "paused")
         ]
+        # A row a press refusal rolled back must not undo the press (#8576).
+        sync_targets = [
+            c for c in sync_targets
+            if c.get("status") == "active"
+            or not await run_db(switch_press.is_held, switch_press.campaign_key(c["id"]))
+        ]
 
     # Handing the backend an ACTIVE autopilot campaign IS the instruction to
     # send from it every 5 minutes (see the module docstring). observe mode
@@ -1515,6 +1540,11 @@ async def sync_to_cloud(
             value = camp.get(field)
             if isinstance(value, str) and value.strip():
                 row[field] = value
+        if "config_json" in row:
+            # An enable_* a press refusal rolled back does not go up (#8576).
+            row["config_json"] = await run_db(
+                switch_press.config_without_rolled_back, camp_id, row["config_json"],
+            )
         sync_campaigns.append(row)
 
         # Contacts. The same rule as the campaign's JSON columns above, and
@@ -1702,7 +1732,12 @@ async def sync_to_cloud(
             "brand_actions_completed": brand.get("brand_actions_completed"),
             "brand_org_id": brand.get("brand_org_id") or None,
             "headline_ab": headline_ab,
-            "always_on": config.is_scheduler_always_on(),
+            **(
+                # Rolled back by a press: must not undo the press (#8576).
+                {} if "always_on" in await run_db(
+                    switch_press.rolled_back_fields, switch_press.always_on_key(),
+                ) else {"always_on": config.is_scheduler_always_on()}
+            ),
             # The backend executes outreach every 5 minutes with the laptop
             # closed, and "always_on" says nothing about whether the user has
             # consented to sending at all. Without this field an observe-mode
@@ -1885,6 +1920,9 @@ async def sync_to_cloud(
         org_id=config.get_active_org_id(),
         refused=sorted(refused),
     )
+    if totals.get("held_switches"):
+        # What waits for the owner's press, shown by show_status (#8576).
+        await run_db(switch_press.remember_held_switches, totals.get("held_switches"))
     result = totals
     # Client-side, set after the merge so the caller can say what was held back
     # instead of quietly reporting a short count.
@@ -2410,6 +2448,9 @@ def _apply_cloud_campaign_statuses(
                 queries.update_campaign(cid, config_json=json.dumps(cfg))
                 continue
         marked = _has_cloud_stop_mark(old, cfg)
+        if new == constants.STATUS_ACTIVE and switch_press.clear(switch_press.campaign_key(cid)):
+            # Pressed and applied: the rolled-back row follows (#8576).
+            marked = True
         if not should_apply_cloud_campaign_status(old, new, cloud_stopped=marked):
             continue
         lifted = _CAMPAIGN_ACTIVITY_RANK[new] > _CAMPAIGN_ACTIVITY_RANK[old]
@@ -2852,6 +2893,10 @@ async def pull_changes(since: int) -> dict[str, Any]:
                 refused = _auth_refused(e.response)
                 from ..device_sign_in import signed_out_now
 
+                if isinstance(refused, SwitchPressRefused):
+                    # Not a sign-in problem: no token words (heylead-api#8576).
+                    await run_db(_record_pull, f"Pull refused: {refused}")
+                    raise refused
                 await run_db(
                     _record_pull,
                     "Pull failed: this machine was signed out of HeyLead."
@@ -3522,6 +3567,9 @@ async def resume_campaign_in_cloud_classified(
         return "ok", ""
     if outcome == "not_found":
         return "not_found", ""
+    if switch_press.decode(detail):
+        # Waits for the owner's press: never retried (heylead-api#8576).
+        return "press", detail
     if status in _DEFINITIVE_REFUSAL_STATUSES:
         return "refused", detail
     return "error", detail
@@ -3718,6 +3766,14 @@ async def toggle_cloud_scheduler(enabled: bool, *, sync_first: bool = True) -> s
             resp.raise_for_status()
             result = resp.json()
         except httpx.HTTPStatusError as e:
+            # Only switching ON needs a press; an off is never held (#8576).
+            refusal = switch_press.refusal_from_response(e.response) if enabled else None
+            if refusal:
+                await run_db(
+                    switch_press.remember, refusal, "scheduler.enabled",
+                    config.get_active_org_id(),
+                )
+                return switch_press.refusal_text(refusal)
             detail = ""
             try:
                 detail = e.response.json().get("detail", "")
@@ -3812,6 +3868,18 @@ async def commission_cloud_sending(campaign_id: str = "") -> tuple[bool, str]:
             return await confirm_host_will_send(campaign_id)
         return True, "cloud scheduler already enabled"
 
+    # Every caller here is automatic (launch's commission too): a held switch
+    # is not asked again; only scheduler(action='toggle') asks (#8576).
+    held = await run_db(switch_press.get_hold, switch_press.scheduler_key())
+    if held:
+        refusal = {
+            "code": switch_press.SWITCH_CODE,
+            "detail": held.get("detail") or "",
+            "request_id": held.get("request_id"),
+            "org": held.get("org_id"),
+        }
+        return False, switch_press.refusal_text(refusal)
+
     try:
         message = await toggle_cloud_scheduler(True, sync_first=False)
     except Exception as e:  # network, timeout, anything
@@ -3897,12 +3965,16 @@ def _scope_headers(org_id: str) -> dict[str, str]:
     return headers
 
 
-def _response_reason(resp: Any) -> str:
+def _response_reason(resp: Any, org: str | None = None) -> str:
     """The backend's own words for a failure, or "" — never raises.
 
     FastAPI puts the reason in {"detail": ...}; anything else is truncated
     body text.
     """
+    refusal = switch_press.refusal_from_response(resp, org)
+    if refusal:
+        # code, request_id and the answering org travel as structure (#8576).
+        return switch_press.encode(refusal)
     try:
         body = resp.json()
         if isinstance(body, dict) and isinstance(body.get("detail"), dict):
@@ -4000,7 +4072,8 @@ async def _campaign_scope_request_full(
                 )
                 return "ok", "", resp.status_code
             if resp.status_code != 404:
-                last_detail = _response_reason(resp)
+                # The workspace that answered names the press link (#8576).
+                last_detail = _response_reason(resp, scope)
                 last_status = resp.status_code
                 logger.warning(
                     "Backend %s %s failed in workspace %s: %s %s",
@@ -4334,6 +4407,11 @@ async def push_campaign_settings(campaign_id: str, settings: dict) -> tuple[bool
             return True, body if isinstance(body, dict) else {}
         except httpx.HTTPStatusError as e:
             logger.warning("Backend settings sync failed for %s: %s", campaign_id, e)
+            refusal = switch_press.refusal_from_response(e.response)
+            if refusal:
+                # An enable_* switch waits for the owner's press (#8576).
+                await run_db(switch_press.remember, refusal, "campaign.enable_flag", campaign_id)
+                return False, {"press_refusal": refusal}
             try:
                 body = e.response.json()
             except ValueError:

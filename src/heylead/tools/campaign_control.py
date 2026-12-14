@@ -12,7 +12,7 @@ import json
 import logging
 import time
 
-from .. import config, hosted_writes
+from .. import config, hosted_writes, switch_press
 from ..config import get_scheduler_mode
 from ..constants import STATUS_ACTIVE, STATUS_DRAFT
 from ..db.queries import (
@@ -98,6 +98,50 @@ def _keep_off_for_held_icp(
             "reason": "icp_held (the cloud refused: the research agent held the target)",
         },
     )
+
+
+def _keep_off_for_press(
+    campaign_id: str, campaign_name: str, status: str, *,
+    config_json: str | None = None, repark: bool = False,
+) -> None:
+    """Put the row back after a 403 press refusal: it is not on in the cloud (#8576).
+    ``config_json`` restores what launch rewrote; the pending-resume flag is dropped."""
+    if repark:
+        _park_pending_outreaches(campaign_id)
+    updates: dict = {"status": status}
+    if config_json is not None:
+        updates["config_json"] = config_json
+    update_campaign(campaign_id, **updates)
+    _set_pending_cloud_resume(campaign_id, False)
+    log_action(
+        "campaign_status_change", result=status,
+        details={
+            "campaign_id": campaign_id,
+            "campaign_name": campaign_name,
+            "old_status": STATUS_ACTIVE,
+            "new_status": status,
+            "changed_by": "system",
+            "reason": "switch_press_required (waits for the owner's press on heylead.dev)",
+        },
+    )
+
+
+def _commission_waits(cloud_detail, line: str, campaign: dict) -> str:
+    """The host took it (200) but switching HeyLead on waits for a press (#8576)."""
+    press = switch_press.refusal_of(cloud_detail)
+    if not press:
+        return ""
+    return "\n".join([
+        line.format(name=campaign["name"]), switch_press.refusal_words(press),
+        *status_footer("campaign", campaign["id"], fresh=True),
+    ])
+
+
+def _press_answer(campaign_id: str, refusal: dict, switch: str, state: str = "") -> str:
+    """Hold the switch and word the refusal: the api's words, then ours."""
+    switch_press.remember(refusal, switch, campaign_id)
+    row = get_campaign(campaign_id) or {}
+    return switch_press.refusal_words(refusal, state, str(row.get("name") or campaign_id))
 
 
 def _pause_retry_warning(campaign_id: str) -> str:
@@ -199,6 +243,8 @@ async def _resume_flagged_on_host(
         )
     if kind == "ok":
         return "resumed", ""
+    if kind == "press":
+        return "press", detail
     if kind == "refused":
         return "refused", detail
     return "failed", detail
@@ -266,6 +312,20 @@ async def resume_observed_campaigns_in_cloud(
             await run_db(_set_pending_cloud_resume, cid, False)
             outcomes.append({**row, "outcome": "already_live"})
             continue
+        hold = await run_db(switch_press.get_hold, switch_press.campaign_key(cid))
+        if hold:
+            # Held: an automatic caller never asks again; reported (#8576).
+            kept = cloud_status if cloud_status in (STATUS_DRAFT, "paused") else "paused"
+            await run_db(_keep_off_for_press, cid, row["name"], kept)
+            refusal = {
+                "code": switch_press.SWITCH_CODE, "detail": hold.get("detail") or "",
+                "request_id": hold.get("request_id"), "org": hold.get("org_id"),
+            }
+            outcomes.append({
+                **row, "outcome": "press",
+                "detail": switch_press.refusal_words(refusal, kept, row["name"]),
+            })
+            continue
         if cloud_status in _CLOUD_STOPPED_FOR_GOOD:
             logger.info(
                 "Leaving observe: campaign %s is %s in the cloud, not resuming",
@@ -282,6 +342,11 @@ async def resume_observed_campaigns_in_cloud(
             outcome, detail = "failed", str(e)
         if outcome != "failed":
             await run_db(_set_pending_cloud_resume, cid, False)
+        press = switch_press.decode(detail) if outcome == "press" else None
+        if press:
+            kept = cloud_status if cloud_status in (STATUS_DRAFT, "paused") else "paused"
+            await run_db(_keep_off_for_press, cid, row["name"], kept)
+            detail = await run_db(_press_answer, cid, press, "campaign.resume", kept)
         held = icp_hold.icp_held_refusal(detail) if outcome == "refused" else None
         if held:
             # The cloud keeps it a draft until the owner answers (#5380).
@@ -317,6 +382,8 @@ def format_cloud_resume_report(outcomes: list[dict]) -> str:
             )
         elif outcome == "icp_held":
             lines.append(f"- {name}: back to a draft. {o.get('detail') or ''}".rstrip())
+        elif outcome == "press":
+            lines.append(f"- {name}: {o.get('detail') or ''}".rstrip())
         elif outcome == "refused":
             why = o.get("detail") or "refused by the backend"
             lines.append(
@@ -658,6 +725,8 @@ async def run_launch_campaign(campaign_id: str = "", icp_hold_ok: bool = False) 
     status = campaign.get("status", "")
     observing = get_scheduler_mode() == "observe"
     hosted = not config.is_self_hosted()
+    # The user's own launch is the one call that asks the owner again (#8576).
+    await run_db(switch_press.clear, switch_press.campaign_key(campaign_id))
 
     await run_db(update_campaign, campaign_id, status=STATUS_ACTIVE,
                  config_json=_config_without_cloud_stop(
@@ -716,6 +785,14 @@ async def run_launch_campaign(campaign_id: str = "", icp_hold_ok: bool = False) 
     synced, _host_detail = await _sync_active_to_host(
         campaign_id, caller="user", reason="manual_launch", icp_hold_ok=icp_hold_ok,
     )
+    press = None if synced else switch_press.decode(_host_detail)
+    if press:
+        # Kept a draft until the owner presses; nothing commissioned (#8576).
+        await run_db(
+            _keep_off_for_press, campaign_id, campaign["name"], status,
+            config_json=campaign.get("config_json") or "",
+        )
+        return await run_db(_press_answer, campaign_id, press, "campaign.launch", status)
     held_refusal = None if synced else icp_hold.icp_held_refusal(_host_detail)
     if held_refusal:
         # The api kept it a draft (409 icp_held): so does this machine.
@@ -742,6 +819,9 @@ async def run_launch_campaign(campaign_id: str = "", icp_hold_ok: bool = False) 
     cloud_commissioned, cloud_detail = await commission_cloud_sending(
         campaign_id,
     )
+    waits = _commission_waits(cloud_detail, switch_press.LAUNCHED_WAITS_LINE, campaign)
+    if not cloud_commissioned and waits:
+        return waits
 
     # One line of confirmation, then the computed plan (the api's for a hosted
     # account, the local twin otherwise). The hand-written list it replaced
@@ -903,6 +983,9 @@ async def run_resume_campaign(campaign_id: str = "", icp_hold_ok: bool = False) 
         campaign = campaigns[0]
         campaign_id = campaign["id"]
 
+    # The user's own resume is the one call that asks the owner again (#8576).
+    await run_db(switch_press.clear, switch_press.campaign_key(campaign_id))
+
     # Check current status
     observing = get_scheduler_mode() == "observe"
     status = campaign.get("status", "")
@@ -923,6 +1006,11 @@ async def run_resume_campaign(campaign_id: str = "", icp_hold_ok: bool = False) 
                 campaign_id, caller="user", reason="manual_resume_retry",
                 icp_hold_ok=icp_hold_ok,
             )
+            press = None if synced else switch_press.decode(host_detail)
+            if press:
+                # Active here, not on in the cloud until the owner presses.
+                await run_db(_keep_off_for_press, campaign_id, campaign["name"], "paused")
+                return await run_db(_press_answer, campaign_id, press, "campaign.resume", "paused")
             held_refusal = None if synced else icp_hold.icp_held_refusal(host_detail)
             if held_refusal:
                 # Active here, held as a draft in the cloud (#5380).
@@ -1050,6 +1138,12 @@ async def run_resume_campaign(campaign_id: str = "", icp_hold_ok: bool = False) 
     synced, host_detail = await _sync_active_to_host(
         campaign_id, caller="user", reason="manual_resume", icp_hold_ok=icp_hold_ok,
     )
+    press = None if synced else switch_press.decode(host_detail)
+    if press:
+        # Kept paused (queue, config) until the owner presses; no commission.
+        await run_db(queries.merge_campaign_config_delta, campaign_id, cfg, cfg_before)
+        await run_db(_keep_off_for_press, campaign_id, campaign["name"], "paused", repark=True)
+        return await run_db(_press_answer, campaign_id, press, "campaign.resume", "paused")
     held_refusal = None if synced else icp_hold.icp_held_refusal(host_detail)
     if held_refusal:
         # The api kept it paused (409 icp_held): so does this machine.
@@ -1071,6 +1165,9 @@ async def run_resume_campaign(campaign_id: str = "", icp_hold_ok: bool = False) 
     cloud_commissioned, cloud_detail = await commission_cloud_sending(
         campaign_id,
     )
+    waits = _commission_waits(cloud_detail, switch_press.RESUMED_WAITS_LINE, campaign)
+    if not cloud_commissioned and waits:
+        return waits
 
     cloud_note = ""
     if not synced and host_detail:

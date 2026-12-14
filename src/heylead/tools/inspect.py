@@ -68,7 +68,7 @@ _MAX_LIMIT = 100
 async def _review_from_host(campaign_id: str, limit: int) -> str:
     """Hosted campaign-review digest. Self-hosted uses local inspect jobs."""
     from ..config import is_backend_mode
-    from ..services.cloud_sync import BackendAuthError, get_hosted_json
+    from ..services.cloud_sync import BackendAuthError, SwitchPressRefused, get_hosted_json
 
     if not is_backend_mode():
         return (
@@ -85,6 +85,9 @@ async def _review_from_host(campaign_id: str, limit: int) -> str:
     params["limit"] = max(1, min(cap, _MAX_LIMIT))
     try:
         data = await get_hosted_json("/api/v1/scheduler/inspect", params=params)
+    except SwitchPressRefused as press:
+        # A press refusal, not a token problem (heylead-api#8576).
+        return str(press)
     except BackendAuthError:
         return (
             "Hosted inspect needs a valid HeyLead token. "
@@ -152,7 +155,7 @@ async def _waiting_from_host(campaign_id: str, cap: int) -> str:
     advertised inspect(action='waiting') before it existed (24 Sep 2026).
     """
     from ..config import is_backend_mode
-    from ..services.cloud_sync import BackendAuthError, get_hosted_json
+    from ..services.cloud_sync import BackendAuthError, SwitchPressRefused, get_hosted_json
 
     if not is_backend_mode():
         return (
@@ -163,6 +166,9 @@ async def _waiting_from_host(campaign_id: str, cap: int) -> str:
         data = await get_hosted_json(
             "/api/v1/scheduler/outreach-drafts", params={"limit": _MAX_LIMIT},
         )
+    except SwitchPressRefused as press:
+        # A press refusal, not a token problem (heylead-api#8576).
+        return str(press)
     except BackendAuthError:
         return (
             "Hosted inspect needs a valid HeyLead token. "
@@ -200,7 +206,7 @@ async def _journal_from_host(
 ) -> str:
     """Hosted agent diary. Self-hosted has no agent_journal table."""
     from ..config import is_backend_mode
-    from ..services.cloud_sync import BackendAuthError, get_hosted_json
+    from ..services.cloud_sync import BackendAuthError, SwitchPressRefused, get_hosted_json
 
     if not is_backend_mode():
         return (
@@ -220,6 +226,9 @@ async def _journal_from_host(
     params["limit"] = max(1, min(cap, _MAX_LIMIT))
     try:
         data = await get_hosted_json("/api/v1/scheduler/inspect", params=params)
+    except SwitchPressRefused as press:
+        # A press refusal, not a token problem (heylead-api#8576).
+        return str(press)
     except BackendAuthError:
         return (
             "Hosted inspect needs a valid HeyLead token. "

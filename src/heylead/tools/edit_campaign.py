@@ -982,6 +982,16 @@ async def run_edit_campaign(
 
     days_line = ""
     if sync_settings:
+        from .. import switch_press
+        from ..db import queries
+        from ..db.async_bridge import run_db
+
+        # The user's own edit is the one call that asks the owner again; a
+        # press refusal of this push holds the flag anew (heylead-api#8576).
+        flag_key = switch_press.flag_key(campaign_id)
+        await run_db(switch_press.clear, flag_key)
+        # The user's own set of these fields: their values may go up again.
+        await run_db(switch_press.clear_rolled_back, flag_key, set(sync_settings))
         if "active_days" in sync_settings or "send_in_business_hours" in sync_settings:
             # The backend knows the workspace window: it names a chosen day the
             # window blocks, or refuses a set that sends on no day (heylead-api#5516).
@@ -989,6 +999,27 @@ async def run_edit_campaign(
             days_line = _days_reply_line(synced, reply)
         else:
             synced = await sync_campaign_settings(campaign_id, sync_settings)
+        hold = None if synced else await run_db(switch_press.get_hold, flag_key)
+        press = {"detail": hold.get("detail"), "request_id": hold.get("request_id")} if hold else None
+        if press:
+            # The api refused the whole change until the owner presses an
+            # enable_* switch on heylead.dev: the settings stay as they were
+            # here too, so the next push does not carry them up (#8576).
+            try:
+                before = json.loads(config_json or "{}")
+            except (TypeError, ValueError):
+                before = {}
+            before = before if isinstance(before, dict) else {}
+            changed = {k for k in set(config) | set(before) if config.get(k) != before.get(k)}
+            await run_db(
+                queries.merge_campaign_config, campaign_id,
+                {k: before[k] for k in changed if k in before},
+                remove=[k for k in changed if k not in before],
+            )
+            # No push carries these values up until the user sets them again:
+            # once the owner presses, an old value would undo the press.
+            await run_db(switch_press.mark_rolled_back, flag_key, changed | set(sync_settings))
+            return switch_press.refusal_words(press, "off")
         if not synced:
             logger.warning("Could not sync settings for campaign %s to backend", campaign_id)
 

@@ -120,7 +120,7 @@ async def _clear_coordinator_hold(campaign_id: str = "") -> str:
     from ..db.async_bridge import run_db
     from ..db.queries import get_campaign
     from ..services.agent_commons import clear_hold, get_hold
-    from ..services.cloud_sync import BackendAuthError, post_hosted_json
+    from ..services.cloud_sync import BackendAuthError, SwitchPressRefused, post_hosted_json
 
     cid = (campaign_id or "").strip()
     if not cid:
@@ -138,6 +138,9 @@ async def _clear_coordinator_hold(campaign_id: str = "") -> str:
             data = await post_hosted_json(
                 f"/api/v1/campaigns/{cid}/clear-coordinator-hold",
             )
+        except SwitchPressRefused as press:
+            # A press refusal, not a token problem (heylead-api#8576).
+            return str(press)
         except BackendAuthError:
             return (
                 "Clearing a coordinator hold needs a valid HeyLead token. "

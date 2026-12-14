@@ -21,6 +21,7 @@ from ..config import (
     set_scheduler_mode,
 )
 from ..db import aio as db
+from ..db.async_bridge import run_db as db_run
 from ..services.count_words import count_noun
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,13 @@ async def run_scheduler_status() -> str:
             "**Sending from the cloud** — this machine never sends for a "
             "hosted account."
         )
+        lines.append("")
+
+    # What waits for the owner's press on heylead.dev (heylead-api#8576).
+    from .. import switch_press
+    held = await db_run(switch_press.held_lines)
+    if held:
+        lines.extend(held)
         lines.append("")
 
     if observing:
@@ -571,8 +579,12 @@ async def run_send_from(host: str) -> str:
             "the cloud scheduler on if it is off."
         )
 
+    from .. import switch_press
     from ..services.cloud_sync import toggle_cloud_scheduler
     cloud_msg = await toggle_cloud_scheduler(True)
+    if switch_press.refusal_of(cloud_msg):
+        # Nothing runs in the cloud until the owner presses (#8576).
+        return str(cloud_msg)
     return (
         "Sending runs in the cloud.\n\n"
         f"{cloud_msg}\n\n"
@@ -650,6 +662,10 @@ async def run_toggle_always_on(enabled: bool) -> str:
         set_scheduler_always_on,
     )
 
+    from .. import switch_press
+
+    # The user's own set of always-on: its value may go up again (#8576).
+    await db_run(switch_press.clear_rolled_back, switch_press.always_on_key(), ["always_on"])
     was_on = is_scheduler_always_on()
     if enabled == was_on:
         state = "enabled" if enabled else "disabled"
@@ -676,7 +692,18 @@ async def run_toggle_always_on(enabled: bool) -> str:
             )
 
         # Sync always_on to cloud if in backend mode
-        await _sync_always_on_to_cloud(True)
+        press = await _sync_always_on_to_cloud(True)
+        if press:
+            # Off here too until the owner presses (#8576).
+            set_scheduler_always_on(False)
+            # The next push must not send "off" and undo the owner's press.
+            await db_run(switch_press.mark_rolled_back, switch_press.always_on_key(), ["always_on"])
+            if mode == "off":
+                set_scheduler_mode(
+                    "off", caller="always_on_activation",
+                    reason="Always-on waits for the owner's press on heylead.dev",
+                )
+            return switch_press.refusal_words(press, "off")
 
         closing = (
             "The scheduler stays in observe mode: always-on re-enables from "
@@ -706,26 +733,34 @@ async def run_toggle_always_on(enabled: bool) -> str:
         )
 
 
-async def _sync_always_on_to_cloud(enabled: bool) -> None:
-    """Sync the always_on preference to the backend (if in backend mode)."""
+async def _sync_always_on_to_cloud(enabled: bool) -> dict | None:
+    """Sync always_on to the backend; the press refusal (held) or None (#8576)."""
     from ..config import is_self_hosted
 
     if is_self_hosted():
-        return
+        return None
 
     try:
         import httpx
+        from .. import config as _config, switch_press
         from ..services.cloud_sync import _base_url, _headers
 
         base = _base_url()
         async with httpx.AsyncClient(timeout=15.0) as client:
-            await client.post(
+            resp = await client.post(
                 f"{base}/api/v1/scheduler/always-on",
                 json={"always_on": enabled},
                 headers=_headers(),
             )
+        press = switch_press.refusal_from_response(resp)
+        if press:
+            await db_run(
+                switch_press.remember, press, "scheduler.always_on", _config.get_active_org_id(),
+            )
+        return press
     except Exception as e:
         logger.debug("Failed to sync always_on to cloud: %s", e)
+        return None
 
 
 async def run_scheduler_logs(

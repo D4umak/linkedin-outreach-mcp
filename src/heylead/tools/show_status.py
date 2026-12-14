@@ -316,7 +316,21 @@ async def run_show_status(campaign_id: str = "") -> str:
     except Exception:
         logger.debug("Session-death banner check failed", exc_info=True)
 
-    return banner + await _show_status_body(campaign_id)
+    body = await _show_status_body(campaign_id)
+    return banner + await _held_switch_lines() + body
+
+
+async def _held_switch_lines() -> str:
+    """One line per switch waiting for the owner's press (heylead-api#8576)."""
+    try:
+        from .. import switch_press
+        from ..db.async_bridge import run_db
+
+        lines = await run_db(switch_press.held_lines)
+    except Exception:  # noqa: BLE001 - a status line must not break status
+        logger.debug("Held switch lines failed", exc_info=True)
+        return ""
+    return "\n".join(lines) + "\n\n" if lines else ""
 
 
 async def _show_status_body(campaign_id: str = "") -> str:
