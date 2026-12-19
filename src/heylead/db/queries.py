@@ -2292,21 +2292,22 @@ def _acknowledged_handoffs(db: Any, narrowing: str = "", params: Sequence[Any] =
 STOPPED_CAMPAIGN_STATUSES = frozenset({"archived", "deleted"})
 # The hold the stopped-campaign path writes (hold_reasons.CAMPAIGN_STOPPED).
 _CAMPAIGN_STOPPED = "campaign_stopped"
+_AUTO_REPLIES_OFF = "auto_replies_off"
+_STOPPED_HOLD_CODES = frozenset({_CAMPAIGN_STOPPED, _AUTO_REPLIES_OFF})
 
 
-def _stopped_hold(next_action: str | None) -> bool:
-    """A hold that says the campaign stopped and the reply is the owner's (#4307)."""
+def _stopped_hold(next_action: str | None) -> str:
+    """The matched reason_code if the campaign stopped or auto-replies are off, else "" (#4307, #8526)."""
     import json
 
     try:
         payload = json.loads(next_action or "")
     except (json.JSONDecodeError, TypeError):
-        return False
-    return (
-        isinstance(payload, dict)
-        and payload.get("type") == "hold_for_operator"
-        and payload.get("reason_code") == _CAMPAIGN_STOPPED
-    )
+        return ""
+    if not (isinstance(payload, dict) and payload.get("type") == "hold_for_operator"):
+        return ""
+    code = str(payload.get("reason_code") or "")
+    return code if code in _STOPPED_HOLD_CODES else ""
 
 
 def hidden_as_stopped(campaign_status: str | None, held_next_action: str | None = "") -> bool:
@@ -2325,20 +2326,25 @@ def hidden_as_stopped(campaign_status: str | None, held_next_action: str | None 
 _STOPPED_NOW = frozenset({"paused", "archived"})
 
 
-def stopped_hold_reason(campaign_status: str, hours: int) -> str:
+def stopped_hold_reason(campaign_status: str, hours: int, reason_code: str = _CAMPAIGN_STOPPED, *, person_answers: bool = True) -> str:
     """Needs attention's words for a reply held because its campaign stopped."""
     from ..formatter import format_wait_age
 
     age = format_wait_age(hours)
-    if campaign_status in _STOPPED_NOW:
-        return (
-            f"Held for you: the campaign is {campaign_status}, "
-            f"so HeyLead doesn't answer for it, unanswered {age}"
-        )
-    return f"Held for you: the campaign was stopped when they replied, unanswered {age}"
+    if reason_code == _AUTO_REPLIES_OFF:
+        if campaign_status == "active" and person_answers:
+            why = "auto-replies are off for this campaign, so HeyLead doesn't answer for it"
+        else:
+            why = "auto-replies were off when they replied"
+    else:
+        if campaign_status in _STOPPED_NOW:
+            why = f"the campaign is {campaign_status}, so HeyLead doesn't answer for it"
+        else:
+            why = "the campaign was stopped when they replied"
+    return f"Held for you: {why}, unanswered {age}"
 
 
-def held_note(hold: dict[str, Any], campaign_status: str) -> str:
+def held_note(hold: dict[str, Any], campaign_status: str, *, person_answers: bool | None = None, campaign_id: str = "") -> str:
     """The drawer's words under "Held for you", never the stored reason as written.
 
     Twin of heylead-api unanswered_leads.held_note (#4307).
@@ -2346,7 +2352,13 @@ def held_note(hold: dict[str, Any], campaign_status: str) -> str:
     from .stopped_campaign_replies import stopped_reason
 
     code = str(hold.get("reason_code") or "")
-    if code == "campaign_stopped":
+    if code == _AUTO_REPLIES_OFF:
+        if campaign_status == "active" and (person_answers is True or (person_answers is None and _person_answers(campaign_id))):
+            return ("Auto-replies are off for this campaign, so HeyLead doesn't answer for it. "
+                    "Nothing has been sent; the reply is yours to answer.")
+        return ("Auto-replies were off when they replied, so HeyLead didn't answer. "
+                "Nothing has been sent; the reply is yours to answer.")
+    if code == _CAMPAIGN_STOPPED:
         if campaign_status in _STOPPED_NOW:
             return stopped_reason(campaign_status)
         return (
@@ -2374,6 +2386,7 @@ def held_note(hold: dict[str, Any], campaign_status: str) -> str:
         "rule_broken": "the finished text broke one of HeyLead's writing rules",
         "proposal_link_missing": "the answer offered a call, and it could not go out with the campaign's booking link in it",
         "campaign_stopped": "the campaign is paused or archived, so HeyLead doesn't answer for it",
+        "auto_replies_off": "auto-replies are off for this campaign, so HeyLead doesn't answer for it",
         "no_mailbox": "no email mailbox is connected to this workspace, so Kofi could not email your booking link",
         "email_failed": "the email provider did not accept Kofi's booking-link email",
         "invite_failed": "the calendar did not accept Kofi's invite",
@@ -2415,6 +2428,26 @@ def narrowing_sql(campaign_id: str, outreach_id: str, params: list[Any]) -> str:
         parts.append("(o.id = ? OR o.id LIKE ?)")
         params.extend([outreach_id, f"{outreach_id}%"])
     return "".join(f" AND {part}" for part in parts)
+
+
+def _person_answers(campaign_id: str) -> bool:
+    if not campaign_id:
+        return False
+    import json
+    from ..flags import flag_enabled
+    from ..services.job_search_guard import is_job_search_campaign
+    db = get_db()
+    try:
+        row = db.execute("SELECT config_json FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    finally:
+        db.close()
+    if not row:
+        return False
+    try:
+        config = json.loads(row["config_json"] or "{}")
+    except (json.JSONDecodeError, TypeError):
+        config = {}
+    return not flag_enabled(config, "enable_auto_replies") or is_job_search_campaign(config)
 
 
 def waiting_candidates(
@@ -2549,9 +2582,14 @@ def waiting_candidates(
     for row in live:
         hours = max(0, (now - int(row.get("last_message_ts") or 0)) // 3600)
         sentiment = str(row.get("last_sentiment") or "")
-        if row["kind"] == HOLD and _stopped_hold(row.get("next_action")):
+        stopped_code = _stopped_hold(row.get("next_action"))
+        if row["kind"] == HOLD and stopped_code:
             # Why nobody answered: the campaign stopped, not a sentiment (#4522).
-            row["reason"] = stopped_hold_reason(str(row.get("campaign_status") or ""), hours)
+            person_answers = _person_answers(str(row.get("campaign_id") or ""))
+            row["reason"] = stopped_hold_reason(
+                str(row.get("campaign_status") or ""), hours,
+                stopped_code, person_answers=person_answers,
+            )
             row["prospect_calendar_url"] = ""
             continue
         if row["kind"] == HOLD and str(row["outreach_id"]) in held_only and sentiment != "negative":

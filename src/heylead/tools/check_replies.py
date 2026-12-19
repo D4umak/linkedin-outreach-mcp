@@ -1468,7 +1468,11 @@ async def run_check_replies() -> str:
     ]
 
     # Phase 3: Process results (save, update status, detect hot leads)
+    batch_statuses: dict[str, str] = {}
+
     for i, ((contact, msg, reply_text), sentiment) in enumerate(zip(pending_classifications, sentiments)):
+        outreach_id = str(contact.get("outreach_id") or "")
+        prev_status = batch_statuses.get(outreach_id) or str(contact.get("status") or "")
         # Provider time this reply was actually sent — NOT ingestion time, or a
         # backfilled year-old message presents as a fresh reply.
         provider_ts = to_epoch(msg.get("timestamp"))
@@ -1514,12 +1518,14 @@ async def run_check_replies() -> str:
 
         # Handle opt-outs
         if sentiment == "opt_out":
+            batch_statuses[outreach_id] = STATUS_ON_DETECTION["opt_out"]
             await run_db(update_outreach, contact["outreach_id"], status=STATUS_ON_DETECTION["opt_out"])
             await run_db(log_action, "opt_out_detected", outreach_id=contact["outreach_id"],
                          details={"text": _action_excerpt(reply_text)})
 
         # Reverse pitch — prospect is selling to us
         elif is_seller:
+            batch_statuses[outreach_id] = "reverse_pitch"
             await run_db(update_outreach, contact["outreach_id"], status="reverse_pitch")
             await run_db(log_action, "reverse_pitch_detected", outreach_id=contact["outreach_id"],
                          details={
@@ -1530,7 +1536,9 @@ async def run_check_replies() -> str:
 
         # Hot lead detection
         elif sentiment == "positive":
-            await run_db(update_outreach, contact["outreach_id"], status=STATUS_ON_DETECTION["positive"])
+            if prev_status not in ("opted_out", "reverse_pitch"):
+                batch_statuses[outreach_id] = STATUS_ON_DETECTION["positive"]
+                await run_db(update_outreach, contact["outreach_id"], status=STATUS_ON_DETECTION["positive"])
             details: dict[str, Any] = {"text": _action_excerpt(reply_text)}
             if calendar_url and not _has_action_address(calendar_url):
                 details["prospect_calendar_url"] = calendar_url
@@ -1556,17 +1564,23 @@ async def run_check_replies() -> str:
 
         # Question — needs attention
         elif sentiment == "question":
-            await run_db(update_outreach, contact["outreach_id"], status="replied")
+            if prev_status not in ("opted_out", "reverse_pitch", STATUS_ON_DETECTION["positive"]):
+                batch_statuses[outreach_id] = "replied"
+                await run_db(update_outreach, contact["outreach_id"], status="replied")
             await _dispatch_hot_lead_alert(contact, reply_text, sentiment, calendar_url)
 
         # Engaged conversation
         elif sentiment == "engaged":
-            await run_db(update_outreach, contact["outreach_id"], status="replied")
+            if prev_status not in ("opted_out", "reverse_pitch", STATUS_ON_DETECTION["positive"]):
+                batch_statuses[outreach_id] = "replied"
+                await run_db(update_outreach, contact["outreach_id"], status="replied")
             await _dispatch_hot_lead_alert(contact, reply_text, sentiment, calendar_url)
 
         # Other
         else:
-            await run_db(update_outreach, contact["outreach_id"], status="replied")
+            if prev_status not in ("opted_out", "reverse_pitch", STATUS_ON_DETECTION["positive"]):
+                batch_statuses[outreach_id] = "replied"
+                await run_db(update_outreach, contact["outreach_id"], status="replied")
 
         matched_replies.append({
             "name": contact.get("name", "Unknown"),

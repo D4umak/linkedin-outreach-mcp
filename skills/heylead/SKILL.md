@@ -3,11 +3,13 @@ name: heylead
 description: LinkedIn outreach through the HeyLead MCP server. Use when the user wants to find and message people on LinkedIn - sales prospecting and lead generation, recruiting and candidate sourcing, user-interview or research participants, job-search networking with hiring managers, investor or partner outreach, vendor scouting, event invitations - or to check replies, campaign status and analytics, or publish LinkedIn posts in their own voice. Campaigns are saved as drafts and nothing is sent until the user launches them. Not for scraping profiles in bulk or for posting to company pages.
 ---
 
-# HeyLead — AI agent for LinkedIn outreach
+# HeyLead plugin for Olnevi
+
+Use HeyLead for outreach tools only. Olnevi uses the user’s connected provider and model.
 
 One sentence starts a draft campaign. Nothing is sent until you launch it.
 
-HeyLead is an AI agent for LinkedIn outreach: it finds the right people, writes to them in the voice of your own LinkedIn posts, follows up, and handles replies. It runs from Claude Code, Cursor, any MCP client or a web dashboard. This skill connects it to your OpenClaw agent.
+The HeyLead plugin helps you find prospects, write in your own voice, follow up and handle replies. This skill connects it to your OpenClaw agent.
 
 ## What This Skill Does
 
@@ -180,3 +182,9 @@ Invitation limits follow the LinkedIn account (free, Premium or Sales Navigator)
 ## License
 
 MIT
+
+## Hosted MCP directory wording
+
+The hosted service has a separate directory entry. The following quotation identifies the MCP listing only. For Olnevi setup, model selection and releases, follow the plugin guidance above.
+
+> HeyLead is an AI agent for LinkedIn outreach: it finds the right people, writes to them in the voice of your own LinkedIn posts, follows up, and handles replies. It runs from Claude Code, Cursor, any MCP client or a web dashboard.

@@ -1080,6 +1080,7 @@ class BackendClient:
         end_datetime: str,
         attendee_email: str = "",
         description: str = "",
+        outreach_id: str = "",
     ) -> dict[str, Any]:
         """Book a meeting on the user's connected Google Calendar.
 
@@ -1098,6 +1099,8 @@ class BackendClient:
             "attendee_email": attendee_email,
             "description": description,
         }
+        if outreach_id:
+            payload["outreach_id"] = outreach_id
         try:
             resp = await self._post(url, json=payload, headers=self._headers())
         except (httpx.ConnectError, httpx.TimeoutException) as e:

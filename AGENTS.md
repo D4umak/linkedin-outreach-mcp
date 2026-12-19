@@ -1,4 +1,8 @@
-# HeyLead — Agent Integration Guide
+# HeyLead plugin for Olnevi
+
+**Olnevi** is the name of our app on both macOS and iOS. **HeyLead** is the LinkedIn outreach plugin inside Olnevi.
+Use the user's connected model. Never list HeyLead as a model or model provider.
+Plugin sign-in establishes access to outreach tools only. See [Olnevi product names](docs/olnevi-product-names.md).
 
 For repository changes, read CLAUDE.md and [docs/delivery.md](docs/delivery.md).
 Ship one complete outcome per PR, with its tests and self-review corrections.
@@ -6,7 +10,7 @@ Queue labels never replace the user's separate merge/release authorization.
 
 ## What HeyLead Does
 
-HeyLead is an AI agent for LinkedIn outreach: it finds the right people, writes to them in the voice of your own LinkedIn posts, follows up, and handles replies. It runs from Claude Code, Cursor, any MCP client or a web dashboard. Every action is an MCP tool call.
+The HeyLead plugin helps you find prospects, write in your own voice, follow up and handle replies. Every action is an MCP tool call.
 
 **Use cases:** A campaign has one of six goals, and the ICP, the fit check and the messages follow it: Sell a product or service, Find a job, Hire people, Find partners or investors, Find a vendor and Research interviews.
 
@@ -187,3 +191,9 @@ If `uname` is Darwin and you are about to run tests, scans, a worktree or a Clou
 HeyLead change: stop and tell the user to reopen this task on the `heylead-dev` VM (Cursor:
 Remote-SSH to `heylead-dev`; Codex: `ssh heylead-dev` then `codex` in ~/Developer/<repo>).
 Chrome-only work (UI QA, LinkedIn, Mail) stays on the Mac.
+
+## Hosted MCP directory wording
+
+The hosted service has a separate directory entry. The following quotation identifies the MCP listing only. For Olnevi setup, model selection and releases, follow the plugin guidance above.
+
+> HeyLead is an AI agent for LinkedIn outreach: it finds the right people, writes to them in the voice of your own LinkedIn posts, follows up, and handles replies. It runs from Claude Code, Cursor, any MCP client or a web dashboard.

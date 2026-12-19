@@ -29,6 +29,7 @@ async def run_book_meeting(
     duration_minutes: int = 30,
     summary: str = "",
     description: str = "",
+    outreach_id: str = "",
 ) -> str:
     """Book a meeting on your Google Calendar and invite a prospect.
 
@@ -42,6 +43,7 @@ async def run_book_meeting(
         duration_minutes: How long the meeting runs. Defaults to 30.
         summary: Event title. Defaults to naming the attendee.
         description: Optional agenda or notes included in the invitation.
+        outreach_id: Optional outreach ID to link the booking to.
     """
     from ..config import get_backend_config
     from ..linkedin.backend_client import BackendClient
@@ -74,6 +76,7 @@ async def run_book_meeting(
             end_datetime=end,
             attendee_email=attendee_email,
             description=description,
+            outreach_id=outreach_id,
         )
     except Exception as e:
         # The backend's 403 detail already carries the connect URL, so the user
