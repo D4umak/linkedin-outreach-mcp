@@ -11,6 +11,7 @@ Core reply loop:
 
 from __future__ import annotations
 
+from heylead.services.reply_stop import asked_to_stop, clear_no
 from heylead.services.booking_links import booking_context, offered_link
 
 from .. import facts, hosted_writes
@@ -114,8 +115,7 @@ VENDOR_PITCH_PHRASES = [
 
 def is_decline_message(text: str) -> bool:
     """True if the prospect is asking us to stop."""
-    lowered = (text or "").lower()
-    return any(kw in lowered for kw in DECLINE_KEYWORDS)
+    return asked_to_stop(text) or clear_no(text)
 
 
 def is_vendor_pitch(text: str) -> bool:

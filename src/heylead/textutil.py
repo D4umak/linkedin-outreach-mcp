@@ -127,7 +127,7 @@ def _term_pattern(term: str) -> re.Pattern[str] | None:
     if not cleaned:
         return None
     pattern = re.compile(
-        rf"(?<![0-9a-z]){re.escape(cleaned)}(?![0-9a-z])", re.IGNORECASE,
+        rf"(?<![^\W_]){re.escape(cleaned)}(?![^\W_])", re.IGNORECASE,
     )
     _TERM_PATTERNS[term] = pattern
     return pattern

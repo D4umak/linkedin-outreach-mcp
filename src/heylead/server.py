@@ -47,6 +47,12 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.560 (2026-12-19)
+- Fix heylead#7805: Refine sentiment classification and clean up dead code
+- Fix #7805: Mirrored review fixes for reply stop and sentiment matching
+- Fix heylead#7805: Mirrored context-aware reply stop and decline matching
+- Fix heylead#7805: Mirrored context-aware reply stop and decline matching
+
 ## v0.10.559 (2026-12-19)
 - Fix #8745: Remove obsolete BackendClient profile proxies and Vulture exceptions
 - Fix: parity for manual recovery logic (#9906)

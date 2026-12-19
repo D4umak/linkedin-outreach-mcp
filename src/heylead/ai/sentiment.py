@@ -15,7 +15,9 @@ import logging
 import re
 from typing import Any
 
+from ..services.reply_stop import asked_to_stop, clear_no, _POSITIVE_CONTINUATION_RE
 from ..constants import LLM_TIER_FAST
+from ..textutil import contains_term
 from .untrusted import fence
 from .llm import LLMClient
 
@@ -30,7 +32,7 @@ logger = logging.getLogger(__name__)
 # Rule-based fast path (no LLM needed)
 # ──────────────────────────────────────────────
 
-OPT_OUT_KEYWORDS = [
+_OPT_OUT_KEYWORDS = [
     "not interested",
     "stop messaging",
     "stop contacting",
@@ -48,6 +50,46 @@ OPT_OUT_KEYWORDS = [
     "opt-out",
 ]
 
+_NEXT_STEP_MARKER = re.compile(
+    r"\b(?:call|meeting|meet|book|booked|calendar|schedule|scheduling|zoom|teams|"
+    r"invite|monday|tuesday|wednesday|thursday|friday|send|share|interested|"
+    r"more\s+info|tell\s+me\s+more)\b|\d{1,2}\s*(?:am|pm)",
+    re.IGNORECASE,
+)
+
+
+_NOT_NOW_SIGNALS = [
+    "not the right time", "not a good time", "not right now",
+    "not at this time", "not at the moment", "maybe later", "bad timing",
+    "wrong time", "get back to you", "come back to you", "circle back",
+    "revisit this", "revisit in", "reach out later", "reach out again",
+    "reach out in", "reconnect later", "reconnect in", "touch base later",
+    "touch base in", "ping me in", "ping me later", "busy right now",
+    "busy at the moment", "swamped", "later this year", "next quarter",
+    "after the holidays", "in the new year", "keep in mind", "keep you in mind",
+    "keep in consideration", "keep you in consideration", "if and when",
+    "if anything changes", "keep your details", "keep your info", "stay in touch",
+]
+
+_WARM_DEFERRAL_REGEX = re.compile(
+    r"\b(?:"
+    r"keep\s+(?:you|this|your\s+\w+)?\s*in\s+(?:mind|consideration)|"
+    r"if\s+and\s+when(?:\s+that\s+happens)?|"
+    r"keep\s+your\s+(?:details|info|information|contact|profile)(?:\s+on\s+file)?|"
+    r"(?:will|i\"ll|shall)\s+(?:keep|bear)\s+you\s+in\s+mind|"
+    r"stay\s+in\s+touch|"
+    r"reach\s+out\s+if\s+(?:anything|things?)\s+change?|"
+    r"circle\s+back(?:\s+(?:to\s+ose|with\s+me|in|later|next|around|after|down|at))?|"
+    r"(?:ping|message|contact|try|touch\s+base\s+with)\s+(?:me|us)(?:\s+(?:in|later|next|around|after|down|at))?|"
+    r"touch\s+base(?:\s+(?:with\s+(?:me|us)|later|again|in|next|around|after|down))?|"
+    r"revisit(?:\s+(?:this|in|later|next|around|after|down))?|"
+    r"(?:reach|check|get|follow)\s+(?:back\s+)?out(?:\s+(?:to\s+me|to\s+us|again|later|in|next|around|after|down))?|"
+    r"reconnect(?:\s+(?:again|later|in|next|around|after|down))?|"
+    r"check\s+back(?:\s+(?:again|later|in|next|around|after|down))?|"
+    r"follow\s+up(?:\s+(?:again|later|in|next|around|after|down))?"
+    r")\b",
+    re.IGNORECASE,
+)
 OOO_KEYWORDS = [
     "out of office",
     "out of the office",
@@ -229,17 +271,23 @@ def detect_meeting_agreement(text: str) -> bool:
 
 def classify_fast(reply_text: str) -> str | None:
     """Rule-based fast classification. Returns sentiment or None if uncertain."""
-    text_lower = reply_text.lower().strip()
+    if asked_to_stop(reply_text):
+        return "opt_out"
 
-    # Check opt-out first (highest priority)
-    for kw in OPT_OUT_KEYWORDS:
-        if kw in text_lower:
-            return "opt_out"
+    text_lower = reply_text.lower().strip()
 
     # Check out-of-office
     for kw in OOO_KEYWORDS:
         if kw in text_lower:
             return "out_of_office"
+
+    if clear_no(reply_text) and not any(ps in text_lower for ps in POSITIVE_SIGNALS):
+        if (contains_term(text_lower, "no thanks") or contains_term(text_lower, "no thank you")) and any(s in text_lower for s in _NOT_NOW_SIGNALS):
+            return "opt_out"
+
+        words = reply_text.split()
+        if len(words) <= 5 and "?" not in reply_text and not _WARM_DEFERRAL_REGEX.search(reply_text) and not any(s in text_lower for s in _NOT_NOW_SIGNALS):
+            return "negative"
 
     # Check negative signals before positive (declines with "sorry" shouldn't be positive)
     for signal in NEGATIVE_SIGNALS:
