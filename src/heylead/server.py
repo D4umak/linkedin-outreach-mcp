@@ -47,6 +47,17 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.559 (2026-12-19)
+- Fix #8745: Remove obsolete BackendClient profile proxies and Vulture exceptions
+- Fix: parity for manual recovery logic (#9906)
+- Fix: lockstep standing reader recovery for manual recovery (#9906)
+- Fix: clear standing failed checks on manual proof + metric met (#9906)
+- Fix: parity for manual recovery logic (#9906)
+- update PR body for 9906
+- Fix: mirror manual recovery logic in briefing readers (#9906)
+- Fix: a detached copy finishes only on a PR it built; tighter keep tests (api #10013)
+- New: prune finished codex and Developer copies (api #10013)
+
 ## v0.10.558 (2026-12-18)
 - New: forward outreach_id and support manual booking #7676
 - heylead-dev is provisioned with 500GB, as resized on 18 Dec (api #9720)
