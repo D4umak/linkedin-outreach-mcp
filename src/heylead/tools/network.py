@@ -490,6 +490,12 @@ async def _handle_search(client: Any, query: str, title: str, max_accounts: int)
             ["Name", "Headline", "LinkedIn ID"],
             rows,
         ))
+        lines.append("")
+        lines.append(
+            'Next step: `network(action="search")` is a read-only pool preview and does not add prospects to a campaign. '
+            'To start outreach, launch a campaign draft with `campaign(action="launch", campaign_id="<id>")` '
+            'or add a profile directly with `prospect(action="add", campaign_id="<id>", linkedin_url="...")`.'
+        )
 
     return "\n".join(lines)
 

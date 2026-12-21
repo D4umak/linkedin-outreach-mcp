@@ -47,6 +47,15 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.562 (2026-12-21)
+- Fix: restore offline Git and Company inputs for Olnevi checks
+- Fix: Only append next-step guidance on non-empty search results (#10100)
+- Align Step 5 runtime with current Olnevi host
+- Align Step 5 Olnevi inputs with the current host lock
+- Add the Olnevi Linux dependency archive for lock 6c99de4b (#9757)
+- Fix: Add next-step guidance to search results (#10100)
+- Pin Olnevi inputs for Step 5 Desk revision
+
 ## v0.10.561 (2026-12-21)
 - Fix: slices._rows strips reboot NUL padding too (api #9790, qa-8-o1)
 - Fix: hands-off proof reads the trailing week and NUL-padded idle lines (api #9790)
