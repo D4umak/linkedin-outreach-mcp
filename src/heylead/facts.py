@@ -74,12 +74,11 @@ PRO_PRICE = f"${_c.PRO_PRICE_MONTHLY} per connected account per month"
 # (tests/test_listings_carry_the_facts.py).
 FREE_HOSTED_LINE = (
     "$0, one connected account (a LinkedIn seat or an email mailbox), cloud "
-    "sending included, until your 2nd hot lead. From then HeyLead keeps working "
-    "the conversations already open and reaches new people on Pro."
+    "sending included. Free reaches new people until your first 2 hot leads, 100 invitations, or 14 days of outreach, whichever comes first. Only days you contact someone new count. Open conversations continue."
 )
 PRO_HOSTED_LINE = (
     f"{PRO_PRICE} (a LinkedIn seat or an email mailbox). HeyLead keeps "
-    "reaching new people after your 2nd hot lead. Monthly, cancel any time, no setup fee."
+    "reaching new people after the Free limit. Monthly, cancel any time, no setup fee."
 )
 HOT_LEAD_DEFINITION = "A hot lead is a person whose reply HeyLead reads as interested."
 # One plain literal, character for character the dashboard's PLAN_FACTS_LINE

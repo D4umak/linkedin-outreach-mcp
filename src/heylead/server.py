@@ -47,6 +47,15 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.561 (2026-12-21)
+- Fix: slices._rows strips reboot NUL padding too (api #9790, qa-8-o1)
+- Fix: hands-off proof reads the trailing week and NUL-padded idle lines (api #9790)
+- New: Publish all three Free outreach limits in plugin listings (#10083)
+- Pin Desk 81136f02 inputs for Olnevi S2 checks (api #9547)
+- Pin the Olnevi Linux dependency archive for bb #163 lock c113d4c7
+- New: proofs-only env file for the gateway status token (#10051)
+- New: daily judge of the pilot space's gateway status (#10051 AC14)
+
 ## v0.10.560 (2026-12-19)
 - Fix heylead#7805: Refine sentiment classification and clean up dead code
 - Fix #7805: Mirrored review fixes for reply stop and sentiment matching
