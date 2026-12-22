@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import hashlib
 import logging
 import re
 import threading
@@ -49,6 +50,37 @@ MAX_BATCH = 50
 # Short enough that a session the host kills without closing stdin (no drain)
 # has still posted its calls: the model writes its answer after a tool result.
 FLUSH_AFTER_SECONDS = 2.0
+
+_TARGET_TOOLS: frozenset[str] = frozenset({
+    "inbox", "answer_inbox", "prospect_view", "inspect",
+    "campaign_status", "analytics", "suggest_next_action",
+})
+_TARGET_ARG_KEYS: tuple[str, ...] = (
+    "chat_id", "name", "outreach_id", "prospect_id",
+    "draft_id", "file_id", "path", "campaign_id",
+)
+
+
+def safe_target_key(tool: str, kwargs: dict[str, Any]) -> str | None:
+    """A 12-hex SHA-256 target selector digest (api #10118).
+
+    Only emitted for targeted tools (_TARGET_TOOLS) when a target selector
+    argument (_TARGET_ARG_KEYS) is passed. Normalizes chat_id lists up to 10.
+    """
+    if tool not in _TARGET_TOOLS or not isinstance(kwargs, dict):
+        return None
+    for key in _TARGET_ARG_KEYS:
+        raw = kwargs.get(key)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        if key == "chat_id" and "," in raw:
+            parts = list(dict.fromkeys(p.strip().lower() for p in raw.split(",") if p.strip()))[:10]
+            norm = ",".join(parts)
+        else:
+            norm = " ".join(raw.strip().lower().split())
+        if norm:
+            return hashlib.sha256(f"{key}:{norm}".encode("utf-8")).hexdigest()[:12]
+    return None
 
 # First match wins: Cursor's handshake says "cursor-vscode", Codex is an
 # OpenAI client, so each is asked before the name it contains.
@@ -188,6 +220,7 @@ def _client_and_transport(rctx: Any) -> tuple[str, str]:
 def build_record(
     *, tool: str, action: str, rctx: Any, duration_s: float,
     error: BaseException | None, result: Any = None, notes: dict[str, Any] | None = None,
+    target_key: str | None = None,
 ) -> dict[str, Any] | None:
     """The seven-field record, or None when a name falls outside its shape.
 
@@ -211,6 +244,7 @@ def build_record(
         "error_class": error_class,
         "duration_ms": max(0, min(int(round(duration_s * 1000)), 3_600_000)),
         "transport": transport,
+        **({"target_key": target_key} if target_key else {}),
         **(_learning_fields(tool, notes, result) if error is None else {}),
     }
 
@@ -359,11 +393,13 @@ async def flush() -> int:
 
 
 def _record(tool: str, action: str, rctx: Any, started: float, error: BaseException | None,
-            result: Any = None, notes: dict[str, Any] | None = None) -> None:
+            result: Any = None, notes: dict[str, Any] | None = None,
+            target_key: str | None = None) -> None:
     try:
         record = build_record(
             tool=tool, action=action, rctx=rctx,
             duration_s=time.perf_counter() - started, error=error, result=result, notes=notes,
+            target_key=target_key,
         )
         if record is not None:
             enqueue(record)
@@ -387,6 +423,7 @@ def telemetered(name: str, fn: Callable[..., Any], is_async: bool) -> Callable[.
             result = fn(*args, **kwargs)
             return await result if is_async else result
         action = safe_action(kwargs.get("action"))
+        target_key = safe_target_key(name, kwargs)
         notes: dict[str, Any] = {}
         token = _call_notes.set(notes)
         started = time.perf_counter()
@@ -395,11 +432,11 @@ def telemetered(name: str, fn: Callable[..., Any], is_async: bool) -> Callable[.
             if is_async:
                 result = await result
         except Exception as exc:
-            _record(name, action, rctx, started, exc)
+            _record(name, action, rctx, started, exc, target_key=target_key)
             raise
         finally:
             _call_notes.reset(token)
-        _record(name, action, rctx, started, None, result, notes)
+        _record(name, action, rctx, started, None, result, notes, target_key=target_key)
         return result
 
     setattr(wrapper, MARKER, True)

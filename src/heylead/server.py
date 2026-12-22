@@ -47,6 +47,17 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.563 (2026-12-22)
+- Fix: hand the Olnevi package unit its script, folder and home view as a plain runner has them
+- update tool-reference.json for multi-chat inbox read
+- Pin the Olnevi dependency archive for bb #194's lock c9d6ca58 (api #9041)
+- Fix: the sweep skips a case issue that carries devflow (D4umak/heylead-api#10120)
+- Fix: update tests for target_key and multi-chat inbox read
+- Fix: stop false-positive friction on sequential triage
+- Fix: stop false-positive friction on sequential triage
+- Fix: give the Olnevi probe Electron its ICU data and V8 snapshots
+- Fix: verify installed Electron in Olnevi package checks
+
 ## v0.10.562 (2026-12-21)
 - Fix: restore offline Git and Company inputs for Olnevi checks
 - Fix: Only append next-step guidance on non-empty search results (#10100)
@@ -6163,9 +6174,9 @@ async def inbox(action: str = "list", chat_id: str = "", name: str = "", limit: 
 
     Args:
         action: "list", "read", "open_file" (save the files a person sent, to read them) or "comment_drafts".
-        chat_id: Which conversation.
-        name: Find the conversation by the person's name.
-        limit: How many to show.
+        chat_id: Which conversation (read). One or more, comma-separated.
+        name: Find the conversation by the person's name (read).
+        limit: Conversations (list) or messages (read) to show, at most 50.
     """
     if moved := _moved("inbox", action):
         return moved

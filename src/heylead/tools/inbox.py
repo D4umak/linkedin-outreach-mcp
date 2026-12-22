@@ -412,7 +412,7 @@ async def _resolve_chat(
             )
 
     elif not chat_id:
-        return "Please provide a `chat_id` or `name` to read a conversation."
+        return "Error: Please provide a `chat_id` or `name` to read a conversation."
 
     # Resolve contact name/headline if we only have chat_id
     if not contact_name_resolved and chat_id:
@@ -461,14 +461,17 @@ async def run_inbox(
 
     account_id = await run_db(get_account_id)
     if not account_id:
-        return "No LinkedIn account connected. Run setup_profile first."
+        return "❌ No LinkedIn account connected. Run setup_profile first."
 
     client = get_linkedin_client()
     try:
         if action == "list":
             return await _list_inbox(client, account_id, limit)
         elif action == "read":
-            return await _read_conversation(client, account_id, chat_id, name, limit)
+            res = await _read_conversation(client, account_id, chat_id, name, limit)
+            if res.startswith("No conversation found matching "):
+                return f"❌ {res}"
+            return res
         elif action == "open_file":
             return await _open_files(client, account_id, chat_id, name, limit)
         elif action == "reply":
@@ -479,7 +482,7 @@ async def run_inbox(
             return await _discard_comment_draft(client, chat_id)
         else:
             return (
-                f"Unknown action: '{action}'. Use 'list', 'read', 'open_file', 'reply', "
+                f"Error: Unknown action: '{action}'. Use 'list', 'read', 'open_file', 'reply', "
                 "'comment_drafts', 'approve_draft', or 'discard_draft'."
             )
     except InboxError as e:
@@ -692,10 +695,13 @@ async def _list_inbox(client: Any, account_id: str, limit: int) -> str:
         lines.append(line)
 
     lines.append(
-        "\nTo read a conversation: `inbox(action='read', name='...')` "
-        "or `inbox(action='read', chat_id='...')`"
+        "\nTo read one or more conversations: `inbox(action='read', chat_id='id1,id2')` "
+        "or `inbox(action='read', name='...')`"
     )
     return "\n".join(lines)
+
+
+MAX_MULTI_READ = 10
 
 
 async def _read_conversation(
@@ -705,7 +711,29 @@ async def _read_conversation(
     name: str,
     limit: int,
 ) -> str:
-    """Read full conversation thread."""
+    """Read full conversation thread (api #10118: supports up to 10 comma-separated ids)."""
+    if "," in (chat_id or ""):
+        ids = list(dict.fromkeys(c.strip() for c in (chat_id or "").split(",") if c.strip()))
+        if len(ids) > 1:
+            tasks = [
+                _read_one_conversation(client, account_id, cid, "", limit)
+                for cid in ids[:MAX_MULTI_READ]
+            ]
+            results = await asyncio.gather(*tasks)
+            sep = "\n\n===\n\n"
+            return sep.join(results)
+
+    return await _read_one_conversation(client, account_id, chat_id, name, limit)
+
+
+async def _read_one_conversation(
+    client: Any,
+    account_id: str,
+    chat_id: str,
+    name: str,
+    limit: int,
+) -> str:
+    """Read one full conversation thread."""
     resolved = await _resolve_chat(client, account_id, chat_id, name)
     if isinstance(resolved, str):
         return resolved
@@ -723,8 +751,8 @@ async def _read_conversation(
     except Exception as e:
         if getattr(getattr(e, "response", None), "status_code", None) == 404:
             return (
-                f"Chat `{chat_id}` no longer exists on LinkedIn: it was deleted, "
-                "or the person disconnected."
+                f"Could not load chat `{chat_id}`: it no longer exists on LinkedIn "
+                "(it was deleted, or the person disconnected)."
             )
         raise
     if not messages:

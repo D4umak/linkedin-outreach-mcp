@@ -1,5 +1,5 @@
 {
-  "version": "0.10.562",
+  "version": "0.10.563",
   "default_profile_count": 22,
   "all_count": 48,
   "env_for_all": "HEYLEAD_TOOLS=all",
@@ -1177,19 +1177,19 @@
           "name": "chat_id",
           "type": "string",
           "required": false,
-          "description": "Which conversation."
+          "description": "Which conversation (read). One or more, comma-separated."
         },
         {
           "name": "name",
           "type": "string",
           "required": false,
-          "description": "Find the conversation by the person's name."
+          "description": "Find the conversation by the person's name (read)."
         },
         {
           "name": "limit",
           "type": "integer",
           "required": false,
-          "description": "How many to show.",
+          "description": "Conversations (list) or messages (read) to show, at most 50.",
           "default": 30
         }
       ]
