@@ -22,7 +22,7 @@ _FAMILY_ORDER = ("voice", "openers", "vocabulary", "grounding", "names", "typogr
 _CACHE: dict[str, str] = {}
 
 
-def rules_for(channel: str) -> str:
+def rules_for(channel: str, skip_rules: frozenset[str] = frozenset()) -> str:
     """The house rules that bind *channel*, as prompt text.
 
     "" renders nothing: that is the judge path, a call that writes no words a
@@ -37,10 +37,10 @@ def rules_for(channel: str) -> str:
             f"unknown copy channel {channel!r}; add it to copywriter.rules.CHANNELS "
             f"or pass rules=False if this prompt writes nothing a person reads"
         )
-    if channel in _CACHE:
+    if not skip_rules and channel in _CACHE:
         return _CACHE[channel]
 
-    bound = [rule for rule in RULES if rule.binds(channel)]
+    bound = [rule for rule in RULES if rule.binds(channel) and rule.id not in skip_rules]
     by_family: dict[str, list[str]] = {}
     for rule in bound:
         by_family.setdefault(rule.family, []).append(rule.wording(channel))
@@ -50,5 +50,6 @@ def rules_for(channel: str) -> str:
         for text in by_family.get(family, []):
             lines.append(f"- {text}")
     block = "\n".join(lines).strip()
-    _CACHE[channel] = block
+    if not skip_rules:
+        _CACHE[channel] = block
     return block

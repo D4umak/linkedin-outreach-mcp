@@ -47,6 +47,12 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.565 (2026-12-23)
+- The daily gateway check trusts the pilot space's own certificate by its fingerprint (api #10051)
+- Fix: update first_name test expectations for all-caps normalization (#10230)
+- Fix: run company word block before parenthetical stripping (#10230)
+- New: port 12-step name extraction and opening primitives (#10230)
+
 ## v0.10.564 (2026-12-23)
 - trigger CI: refresh OID for PR gate re-check
 - New: support search_url in people search

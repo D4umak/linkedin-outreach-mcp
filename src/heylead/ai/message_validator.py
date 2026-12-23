@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import Any, Mapping
 
-from ..textutil import contains_term
+from ..textutil import contains_term, resolve_opening_style
 from .copywriter.greetings import has_sign_off, opens_with_greeting
 from .voice_block import is_sentinel_voice
 
@@ -515,6 +515,7 @@ def validate_message(
     first_touch: bool = True,
     reader_text: str = "",
     greeting_rule: bool = True,
+    campaign_context: Mapping[str, Any] | None = None,
 ) -> ValidationResult:
     """Run the 5-stage validation pipeline on a message.
 
@@ -537,6 +538,7 @@ def validate_message(
         greeting_rule: Whether the opener and sign-off rules bind (rules
             no-greeting-opener and no-sign-off). Every conversational message
             is judged by them; False is for a caller writing a letter.
+        campaign_context: The campaign's configuration (to derive opening style).
 
     Returns:
         ValidationResult with pass/fail and details
@@ -554,6 +556,15 @@ def validate_message(
 
     # Denys, 9 Oct 2026 (#2560): we never open a conversation with hello, in
     # any language, and never sign off. The words live in copywriter/greetings.py.
+    if greeting_rule and not is_post:
+        # A campaign opt-in to a greeting or a name opener lifts GreetingOpener (api #10230)
+        style = resolve_opening_style(campaign_context)
+        if style == "hi_first_name":
+            greeting_rule = False
+        elif style == "first_name":
+            # first_name() is allowed; a greeting still fails GreetingOpener
+            pass
+
     if greeting_rule and not is_post:
         if opens_with_greeting(message):
             result.fail(

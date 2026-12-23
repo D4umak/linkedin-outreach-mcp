@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any, Mapping
 
 DEFAULT_GREETING = "there"
 
@@ -29,16 +30,19 @@ _PLACEHOLDERS = frozenset({"unknown", "linkedin member", "unnamed lead", "someon
 
 
 # A word that marks an account named after a company, not a person (api #5650).
+# Plus ICP role words (api #10230).
 _COMPANY_WORDS = frozenset({
     "ltd", "ltd.", "llc", "inc", "inc.", "gmbh", "corp", "corp.", "plc", "llp", "pvt", "limited",
     "solutions", "technologies", "technology", "consulting", "agency", "labs", "group", "studio", "ventures",
+    "executive", "coach", "founder", "ceo", "cmo", "cto", "co-founder", "partner", "director", "manager",
+    "team", "hiring", "recruiting", "recruitment", "human", "resources", "hr",
 })
 
 
 # Leading honorifics to strip from a name (api #5650).
 _HONORIFICS = frozenset({
     "dr", "mr", "mrs", "ms", "miss", "mx", "prof", "sir", "dame", "lord", "lady",
-    "rev", "fr", "herr", "frau", "mme", "mlle",
+    "rev", "fr", "herr", "frau", "mme", "mlle", "пан", "пані", "m",
 })
 
 
@@ -61,6 +65,7 @@ def first_name(name: str | None, fallback: str = DEFAULT_GREETING) -> str:
     if not cleaned or cleaned.lower() in _PLACEHOLDERS:
         return fallback
 
+    # Step 3: Strip separators and headline tails.
     said = _NAME_TAIL.split(cleaned, 1)[0].strip(" |•·-–—,;:")
     if not said:
         return fallback
@@ -73,15 +78,32 @@ def first_name(name: str | None, fallback: str = DEFAULT_GREETING) -> str:
     if any(w.lower().strip(".,;:()") in _COMPANY_WORDS for w in words):
         return fallback
 
+    # Step 3.5: Strip parentheticals and brackets (e.g. "(Med.)", "[Hiring]")
+    said = re.sub(r"[\(\[\{].*?[\)\]\}]", "", said).strip()
+    if not said:
+        return fallback
+
+    words = said.split()
+    if not words:
+        return fallback
+
     # Step 5: Comma-first or credential string ("Doe, Jane", "Jane, PhD").
     if words[0].endswith(","):
         return fallback
 
     # Step 6: Strip leading honorifics.
     stripped = False
-    while words and words[0].lower().rstrip(".") in _HONORIFICS:
-        words.pop(0)
-        stripped = True
+    while words:
+        w = words[0].lower()
+        base = w.rstrip(".")
+        if base in _HONORIFICS:
+            # Only treat "m." as an honorific, not bare "m" (api #10230)
+            if base == "m" and not words[0].endswith("."):
+                break
+            words.pop(0)
+            stripped = True
+        else:
+            break
 
     # Step 7 & 8: Surname-only guard and comma-terminated first tokens.
     if not words or (stripped and len(words) < 2):
@@ -95,7 +117,12 @@ def first_name(name: str | None, fallback: str = DEFAULT_GREETING) -> str:
         return fallback
 
     # Step 11: Refuse if < 2 alpha or all-caps (acronyms or surname-first).
-    if sum(ch.isalpha() for ch in first) < 2 or first.isupper():
+    # Normalise single-word all-caps given name (e.g. "SARAH" -> "Sarah") (api #10230).
+    if sum(ch.isalpha() for ch in first) < 2:
+        return fallback
+    if first.isupper():
+        if len(words) == 1 and sum(ch.isalpha() for ch in first) >= 3:
+            return first.capitalize()
         return fallback
 
     return first
@@ -197,3 +224,58 @@ def evidence_hit_is_meaningful(hit: str | None) -> bool:
     text = str(hit or "")
     _field, sep, value = text.partition(":")
     return is_evidence_term(value if sep else text)
+
+
+def resolve_opening_style(campaign_context: Mapping[str, Any] | None, edit_lessons: Any = None) -> str:
+    """Determines the opening style for a message (api #10230)."""
+    # 2. Learned edit lessons (checked before early return for substance)
+    if edit_lessons:
+        # EditLessons.items, AtWrite.lessons.items, or iterable of Lesson/Mapping
+        lessons = getattr(edit_lessons, "items", None)
+        if lessons is None:
+            lessons = getattr(edit_lessons, "lessons", [])
+            if hasattr(lessons, "items"):
+                lessons = lessons.items()
+
+        for lesson in lessons:
+            code = getattr(lesson, "code", None) or (lesson.get("code") if isinstance(lesson, Mapping) else None)
+            value = getattr(lesson, "value", None) or (lesson.get("value") if isinstance(lesson, Mapping) else None)
+            if code == "greeting_form" and value in ("first_name", "hi", "hello", "hey"):
+                return "hi_first_name" if value != "first_name" else "first_name"
+
+    if not campaign_context:
+        return "substance"
+
+    # 1. Explicit campaign setting
+    opening_style = campaign_context.get("opening_style")
+    if opening_style in ("first_name", "hi_first_name"):
+        return opening_style
+
+    # 3. Learned opening conventions
+    if campaign_context.get("operator_rules") and "## HOW THIS OWNER OPENS" in str(campaign_context.get("operator_rules")):
+        return "hi_first_name"
+
+    # 4. Campaign preferences / operator rules
+    prefs = campaign_context.get("campaign_preferences", {})
+    if isinstance(prefs, Mapping):
+        if prefs.get("opening_style") in ("first_name", "hi_first_name"):
+            return prefs.get("opening_style")
+    elif isinstance(prefs, str):
+        # Detect opt-in phrases or placeholders in string preferences
+        opt_in_patterns = [
+            r"\[First Name\]", r"\{\{first_name\}\}", r"\{First\}", r"\[First\]", r"\[Name\]", r"\{name\}",
+            r"use (?:a )?greeting", r"include (?:the )?first name",
+        ]
+        if any(re.search(pat, prefs, re.I) for pat in opt_in_patterns):
+            return "hi_first_name"
+
+    return "substance"
+
+
+def skipped_opener_rules(opening_style: str) -> frozenset[str]:
+    """Rules to skip in the copywriter based on opening style (api #10230)."""
+    if opening_style == "hi_first_name":
+        return frozenset({"no-name-opener", "no-greeting-opener"})
+    if opening_style == "first_name":
+        return frozenset({"no-name-opener"})
+    return frozenset()

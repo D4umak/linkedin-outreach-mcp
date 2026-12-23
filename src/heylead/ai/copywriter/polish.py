@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
 
 from .greetings import GREETING_OPENER, SIGN_OFF, strip_greeting_opener, strip_sign_off
 from .render import rules_for
@@ -97,7 +97,7 @@ class Polished:
     repaired: tuple[str, ...] = ()
     refused: str = ""
 
-def offences(draft: str, channel: str) -> tuple[str, ...]:
+def offences(draft: str, channel: str, skip_rules: frozenset[str] = frozenset()) -> tuple[str, ...]:
     """The ids of the rules this draft breaks, in the order they are checked.
 
     Only the rules that bind this channel: a sign-off is an offence in a DM
@@ -107,12 +107,12 @@ def offences(draft: str, channel: str) -> tuple[str, ...]:
     found = []
     for rule_id, pattern in _CHECKS.items():
         rule = _RULE_BY_ID.get(rule_id)
-        if rule is None or not rule.binds(channel):
+        if rule is None or not rule.binds(channel) or rule_id in skip_rules:
             continue
         if pattern.search(text):
             found.append(rule_id)
     for check_id, (channels, pattern, _wording) in _TOKEN_CHECKS.items():
-        if channel in channels and pattern.search(text):
+        if channel in channels and pattern.search(text) and check_id not in skip_rules:
             found.append(check_id)
     return tuple(found)
 
@@ -131,17 +131,20 @@ def normalize_dashes(text: str) -> str:
     return text
 
 
-def repair(draft: str, channel: str) -> tuple[str, tuple[str, ...]]:
+def repair(draft: str, channel: str, skip_rules: frozenset[str] = frozenset()) -> tuple[str, tuple[str, ...]]:
     """Take out by hand what a rewrite would not take out. Deletion only."""
     text = draft or ""
     done: list[str] = []
-    current = offences(text, channel)
+    current = offences(text, channel, skip_rules=skip_rules)
 
     if "no-template-openers" in current:
         stripped = _TEMPLATE_OPENER.sub("", text, count=1).lstrip()
         if stripped and stripped != text:
             text = stripped[0].upper() + stripped[1:]
             done.append("no-template-openers")
+            # Recalculate so a revealed greeting is caught (api #10230)
+            current = offences(text, channel, skip_rules=skip_rules)
+
     if "no-greeting-opener" in current:
         stripped = strip_greeting_opener(text)
         if stripped != text:
@@ -197,7 +200,13 @@ def _offence_lines(ids: tuple[str, ...], channel: str) -> str:
     return "\n".join(lines) or "- It reads as though a machine wrote it."
 
 
-async def polish(draft: str, *, channel: str, max_chars: int = 0) -> Polished:
+async def polish(
+    draft: str,
+    *,
+    channel: str,
+    max_chars: int = 0,
+    campaign_context: Mapping[str, Any] | None = None,
+) -> Polished:
     """The draft, obeying the rules that bind *channel*.
 
     A draft with no offences is returned untouched and costs no model call.
@@ -207,7 +216,11 @@ async def polish(draft: str, *, channel: str, max_chars: int = 0) -> Polished:
     if not text:
         return Polished(text="", refused="empty draft")
 
-    found = offences(text, channel)
+    from ... import textutil
+    opening_style = textutil.resolve_opening_style(campaign_context)
+    skip_rules = textutil.skipped_opener_rules(opening_style)
+
+    found = offences(text, channel, skip_rules=skip_rules)
     if not found:
         return Polished(text=text)
 
@@ -222,7 +235,7 @@ async def polish(draft: str, *, channel: str, max_chars: int = 0) -> Polished:
                 offences=_offence_lines(found, channel),
                 limit=limit,
             ),
-            system=_POLISH_SYSTEM + "\n\n" + rules_for(channel),
+            system=_POLISH_SYSTEM + "\n\n" + rules_for(channel, skip_rules=skip_rules),
             temperature=0.3,
             max_tokens=1024,
         )
@@ -232,12 +245,12 @@ async def polish(draft: str, *, channel: str, max_chars: int = 0) -> Polished:
 
     candidate = (rewritten or "").strip()
     repaired: tuple[str, ...] = ()
-    if candidate and not offences(candidate, channel):
+    if candidate and not offences(candidate, channel, skip_rules=skip_rules):
         return Polished(text=candidate, offences=found, repaired=("model",))
 
     base = candidate if candidate else text
-    fixed, repaired = repair(base, channel)
-    left = offences(fixed, channel)
+    fixed, repaired = repair(base, channel, skip_rules=skip_rules)
+    left = offences(fixed, channel, skip_rules=skip_rules)
     if left:
         logger.info("polish: %s still breaks %s after repair", channel, ", ".join(left))
         return Polished(
@@ -251,14 +264,20 @@ async def polish(draft: str, *, channel: str, max_chars: int = 0) -> Polished:
     )
 
 
-async def read_back(text: str, *, channel: str, max_chars: int = 0) -> str:
+async def read_back(
+    text: str,
+    *,
+    channel: str,
+    max_chars: int = 0,
+    campaign_context: Mapping[str, Any] | None = None,
+) -> str:
     """``polish`` for a generator: the text, with what it broke in the log.
 
     Advisory: a rule polish could not take out is logged and the text is
     returned. A draft for someone who wrote first goes through
     ``read_back_or_refuse`` instead (heylead-api#3498).
     """
-    polished = await polish(text, channel=channel, max_chars=max_chars)
+    polished = await polish(text, channel=channel, max_chars=max_chars, campaign_context=campaign_context)
     if polished.offences:
         logger.info(
             "%s draft broke %s; repaired by %s", channel,
@@ -267,7 +286,13 @@ async def read_back(text: str, *, channel: str, max_chars: int = 0) -> str:
     return polished.text
 
 
-async def read_back_or_refuse(text: str, *, channel: str, max_chars: int = 0) -> tuple[str, str]:
+async def read_back_or_refuse(
+    text: str,
+    *,
+    channel: str,
+    max_chars: int = 0,
+    campaign_context: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
     """``polish``, and the rules it could not fix: ("", rule ids) when one is left.
 
     The client twin of heylead-api's final check (copy_checks.final, #3498):
@@ -278,13 +303,17 @@ async def read_back_or_refuse(text: str, *, channel: str, max_chars: int = 0) ->
     """
     if not (text or "").strip():
         return "", ""
-    polished = await polish(text, channel=channel, max_chars=max_chars)
+    polished = await polish(text, channel=channel, max_chars=max_chars, campaign_context=campaign_context)
     if polished.offences:
         logger.info(
             "%s draft broke %s; repaired by %s", channel,
             ", ".join(polished.offences), ", ".join(polished.repaired) or "nothing",
         )
-    left = offences(polished.text, channel)
+
+    from ... import textutil
+    opening_style = textutil.resolve_opening_style(campaign_context)
+    skip_rules = textutil.skipped_opener_rules(opening_style)
+    left = offences(polished.text, channel, skip_rules=skip_rules)
     if polished.refused or left:
         logger.info("%s not sent: final text breaks %s", channel, polished.refused or ", ".join(left))
         return "", polished.refused or ", ".join(left)
@@ -297,6 +326,7 @@ async def keep_to_sources(
     sources: tuple[Any, ...],
     channel: str,
     max_chars: int = 0,
+    campaign_context: Mapping[str, Any] | None = None,
     about_author: bool = False,
 ) -> str:
     """*draft* without the claims about its author that *sources* do not hold.
@@ -329,12 +359,15 @@ async def keep_to_sources(
         return text
 
     from .. import llm_router
+    from ... import textutil
+    opening_style = textutil.resolve_opening_style(campaign_context)
+    skip_rules = textutil.skipped_opener_rules(opening_style)
 
     figures = ", ".join(f'"{c.figure}"' for c in claims)
     try:
         rewritten = await llm_router.call_llm(
             author_claims.rewrite_prompt(text, claims, channel, max_chars),
-            system=author_claims.REWRITE_SYSTEM + "\n\n" + rules_for(channel),
+            system=author_claims.REWRITE_SYSTEM + "\n\n" + rules_for(channel, skip_rules=skip_rules),
             temperature=0.2,
             max_tokens=2048,
         )
@@ -344,7 +377,7 @@ async def keep_to_sources(
 
     candidate = (rewritten or "").strip()
     if candidate:
-        candidate = (await polish(candidate, channel=channel, max_chars=max_chars)).text
+        candidate = (await polish(candidate, channel=channel, max_chars=max_chars, campaign_context=campaign_context)).text
     if candidate and not author_claims.find(candidate, facts, about_author=about_author):
         logger.info(
             "claims: %s draft claimed %s, which nobody gave; removed by the model",
