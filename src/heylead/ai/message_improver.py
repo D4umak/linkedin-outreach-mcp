@@ -110,6 +110,8 @@ async def improve_message(
     intent: str = "sell",
     brief: Any = None,
     conversation_history: list[dict[str, Any]] | None = None,
+    prospect: dict[str, Any] | None = None,
+    campaign_context: dict[str, Any] | None = None,
 ) -> str:
     """Polish a draft message to sound more natural and human.
 
@@ -125,6 +127,8 @@ async def improve_message(
         conversation_history: Thread turns; the last two are sent to the
             backend so a hosted refiner does not polish away a point that
             only makes sense against what was said before it.
+        prospect: Prospect profile data (name, title, company, headline, etc.)
+        campaign_context: Campaign ICP and target description
 
     Returns:
         Improved message string. Returns original draft if improvement fails.
@@ -158,15 +162,23 @@ async def improve_message(
         finally:
             await client.close()
 
+    # v63 path: use JSON prompt template
+    from .. import textutil
+    from ..textutil import first_name
+    prospect_first = first_name(prospect.get("name"), fallback="") if prospect else ""
+    opening_style = textutil.resolve_opening_style(campaign_context)
+    if prospect and not prospect_first:
+        opening_style = "substance"
+    skip_rules = textutil.skipped_opener_rules(opening_style)
+
     tpl_vars = {
         "message_type": message_type,
         "draft": draft,
         "voice_block": voice_prompt_block(voice_signature),
         "max_chars": str(max_chars),
-        "voice_rules": rules_for(channel_for_message_type(message_type)),
+        "voice_rules": rules_for(channel_for_message_type(message_type), skip_rules=skip_rules),
     }
 
-    # v63 path: use JSON prompt template
     if has_prompt("message_improve"):
         logger.debug("Using v63 message_improve prompt")
         prompt = render_prompt("message_improve", tpl_vars)
@@ -187,12 +199,18 @@ async def improve_message(
     try:
         client = LLMClient()
         # A rewrite never translates the draft (heylead-api#2560).
+        system = IMPROVE_SYSTEM
+        if opening_style in ("first_name", "hi_first_name") and (prospect_first or not prospect):
+            system = system.replace("FIX: Remove name openers (e.g., \"Cole,\" at the start)", "PRESERVE: Keep the prospect's first-name opener at the start (used at most once)")
+            prompt = prompt.replace("2. NAME OPENER: If message starts with prospect's name (e.g., \"Natasha,\", \"Hi Cole,\"), remove it. Start with substance.", "2. NAME OPENER: Preserve the prospect's first-name opener at the start (e.g., \"Natasha,\", \"Hi Cole,\").")
+
         improved = await client.generate(
             prompt,
             system=with_language_rule(
-                IMPROVE_SYSTEM + polish_rule(message_type), keep_draft_language_instruction(),
+                system + polish_rule(message_type), keep_draft_language_instruction(),
             ),
             temperature=temperature,
+            
         )
 
         # Clean up

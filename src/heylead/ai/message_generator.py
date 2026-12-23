@@ -269,6 +269,16 @@ async def generate_message(
     )
 
     # ── Try v63 prompts ──
+    from .. import textutil
+    merged_ctx = {**(campaign_ctx or {}), **(campaign_context or {})}
+    prospect_first = first_name(prospect.get("name"), fallback="")
+
+    opening_style = textutil.resolve_opening_style(merged_ctx)
+    if not prospect_first:
+        opening_style = "substance"
+
+    skip_rules = textutil.skipped_opener_rules(opening_style)
+
     outreach_prompt = select_outreach_prompt(campaign_context)
     if has_prompt(outreach_prompt) and has_prompt("outreach_system"):
         logger.debug("Using v63 prompts for invitation message (%s)", outreach_prompt)
@@ -300,6 +310,7 @@ async def generate_message(
         _intent = resolve_intent(campaign_context or {})
         system_name = select_prompt("outreach_system", _intent)
         ctx["language_rule"] = lang_rule
+
         system = with_language_rule(render_prompt(system_name, ctx), lang_rule)
         prompt = render_prompt(outreach_prompt, ctx)
 
@@ -320,7 +331,9 @@ async def generate_message(
         temp = get_prompt_temperature(outreach_prompt)
 
         client = LLMClient()
-        raw = await client.generate(prompt, system=system, temperature=temp)
+        raw = await client.generate(
+            prompt, system=system, temperature=temp,
+        )
 
         # v63 returns plain text (not JSON) — wrap it
         message = raw.strip().strip('"').strip("'").strip()
@@ -393,7 +406,7 @@ async def generate_message(
     message = message.strip().strip('"').strip("'").strip()
 
     # Strip name openers (LLM sometimes ignores the "no name opener" instruction)
-    message = _strip_name_opener(message, prospect)
+    message = _strip_name_opener(message, prospect, opening_style=opening_style)
 
     # Enforce char limit — LLM shortening with truncation fallback
     if len(message) > max_chars:
@@ -431,7 +444,7 @@ def check_job_search_draft(
         validation.fail("JobSearchPresumption", str(presumed))
 
 
-def _strip_name_opener(message: str, prospect: dict[str, Any]) -> str:
+def _strip_name_opener(message: str, prospect: dict[str, Any], *, opening_style: str = "substance") -> str:
     """Remove a greeting and the prospect's name from the start of the message.
 
     In every message language (#2560): "Hi Arina, …" and "Добрий день,
@@ -440,18 +453,33 @@ def _strip_name_opener(message: str, prospect: dict[str, Any]) -> str:
     """
     import re
 
-    from .copywriter.greetings import strip_greeting_opener, strip_sign_off
-
-    if message:
-        message = strip_sign_off(strip_greeting_opener(message))
+    from .copywriter.greetings import GREETING_WORD, strip_greeting_opener, strip_sign_off
 
     prospect_name = prospect.get("name", "")
-    if not prospect_name or not message:
-        return message
-
     # first_name() rather than split()[0]: a whitespace-only name is truthy
     # and has no words, so the index raised.
     prospect_first = first_name(prospect_name, "")
+
+    if message:
+        if opening_style == "hi_first_name" and prospect_first:
+            # Opt-in: do not strip the greeting or the name.
+            return message
+        if opening_style == "first_name" and prospect_first:
+            # Opt-in: strip a leading greeting word if present, but preserve Name,
+            match = GREETING_WORD.match(message)
+            if match:
+                message = message[len(match.group(0)):].lstrip()
+                if message.startswith(","):
+                    message = message[1:].lstrip()
+                if message:
+                    message = message[0].upper() + message[1:]
+            return message
+
+        message = strip_sign_off(strip_greeting_opener(message))
+
+    if not prospect_name or not message:
+        return message
+
     if not prospect_first or len(prospect_first) < 2:
         return message
 

@@ -78,7 +78,8 @@ def first_name(name: str | None, fallback: str = DEFAULT_GREETING) -> str:
     if any(w.lower().strip(".,;:()") in _COMPANY_WORDS for w in words):
         return fallback
 
-    # Step 3.5: Strip parentheticals and brackets (e.g. "(Med.)", "[Hiring]")
+    # Step 4.5: Strip parentheticals and brackets (e.g. "(Med.)", "[Hiring]")
+    # Moved after Step 4 so "(Ltd.)" is caught as a company word (api #10230).
     said = re.sub(r"[\(\[\{].*?[\)\]\}]", "", said).strip()
     if not said:
         return fallback

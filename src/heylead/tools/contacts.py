@@ -235,7 +235,9 @@ async def run_contacts(
     elif action == "export":
         return await _handle_export(lifecycle_stage, tag, format)
     elif action == "linkedin_search":
-        return await _handle_linkedin_search(query, limit)
+        from ..services.people_search import is_sales_navigator_people_url
+        search_url = query if is_sales_navigator_people_url(query) else ""
+        return await _handle_linkedin_search(query, limit, search_url=search_url)
     elif action == "link":
         return await _handle_link(campaign_id, match, dry_run, limit)
     elif action == "enrich":
@@ -743,14 +745,14 @@ def _append_enriched_profile(lines: list[str], gc: dict) -> None:
         lines.append(f"  Flags:    {', '.join(flags)}")
 
 
-async def _handle_linkedin_search(query: str, limit: int) -> str:
-    """Search LinkedIn for people by name/title/company."""
+async def _handle_linkedin_search(query: str, limit: int, search_url: str = "") -> str:
+    """Search LinkedIn for people by name/title/company, or a Sales Navigator URL."""
     if not query:
         return (
-            "Search query is required.\n"
+            "Search query or Sales Navigator URL is required.\n"
             f"Usage: contacts(action='linkedin_search', query='{LINKEDIN_SEARCH_EXAMPLE}')\n"
             "LinkedIn matches the query as keywords: a company name, a job title, "
-            "a person's name, or a combination."
+            "a person's name, or a combination; or provide a literal Sales Navigator search URL."
         )
 
     account_id = await run_db(get_account_id)
@@ -768,7 +770,8 @@ async def _handle_linkedin_search(query: str, limit: int) -> str:
         try:
             results, _cursor = await client.search_people(
                 account_id=account_id,
-                keywords=query,
+                keywords=query if not search_url else "",
+                search_url=search_url,
                 count=count,
                 raise_on_error=True,
             )

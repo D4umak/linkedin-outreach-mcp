@@ -770,6 +770,17 @@ def build_context_block(
     from ..services.strategy_note import preferences_for_prompt
     _preferences = preferences_for_prompt(ctx)
 
+    from .. import textutil
+    merged_ctx = {**ctx, **(campaign_config or {})}
+    opening_style = textutil.resolve_opening_style(merged_ctx)
+    prospect_first = first_name(prospect.get("name"), fallback="")
+    if not prospect_first:
+        opening_style = "substance"
+
+    from ..services.language import resolve_for_prompt, greeting_instruction
+    lang_code = resolve_for_prompt(campaign_config, ctx, prospect, history, reply_text)
+    greet = greeting_instruction(lang_code)
+
     # For a job search the "offering" is the sender's own background. With no
     # campaign context these resolve to "Not specified" and the model invents a
     # career, which in this setting is a false claim about a real CV. Draw on
@@ -818,6 +829,14 @@ def build_context_block(
         "ask_instruction": (
             _job_search_copy.ask_instruction_for(prospect.get("title"))
             if _job_search else ""
+        ),
+        # Opt-in opening style (api #10230)
+        "opening_rule": (
+            f"Open with '{prospect_first},' once at the start; never repeat their name."
+            if opening_style == "first_name" else
+            f"Open with '{greet} {prospect_first},' once at the start; never repeat their name."
+            if opening_style == "hi_first_name" else
+            "The first word is the prospect's name (NEVER start with a name)"
         ),
         # Campaign context (new fields from context_json)
         "offerings": (
@@ -890,7 +909,7 @@ def build_context_block(
         "conversation_stage": _compute_conversation_stage(history, ctx, campaign_config),
         # The house rules for whatever this prompt is writing. "dm" is
         # the conservative default: every conversational rule binds it.
-        "voice_rules": rules_for(channel),
+        "voice_rules": rules_for(channel, skip_rules=textutil.skipped_opener_rules(opening_style)),
     }
 
     # Voice-related variables (used by HeyLead prompts, not v63 — but included for compatibility)

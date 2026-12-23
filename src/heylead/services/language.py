@@ -318,6 +318,15 @@ def language_instruction(code: str | None) -> str:
     return f"Write this message in {name}. Keep names, company names and quoted text as they are."
 
 
+def greeting_instruction(code: str | None) -> str:
+    """The natural greeting for the language code (api #10230)."""
+    key = str(code or "").strip().lower()
+    return {
+        "en": "Hi", "uk": "Привіт", "de": "Hallo", "fr": "Bonjour",
+        "es": "Hola", "pl": "Cześć", "pt": "Olá", "it": "Ciao",
+    }.get(key, "Hi")
+
+
 def keep_draft_language_instruction() -> str:
     """The line a rewrite pass carries: it never changes the draft's language."""
     return (

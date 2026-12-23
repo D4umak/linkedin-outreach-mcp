@@ -279,6 +279,7 @@ async def _preview(icp_id: str, persona: int, limit: int) -> str:
             "nothing to send to LinkedIn."
         )
     segment = segments[persona_idx - 1]
+    search_url = str(segment.get("search_url") or "")
 
     account_id = await run_db(get_account_id)
     if not account_id:
@@ -311,15 +312,16 @@ async def _preview(icp_id: str, persona: int, limit: int) -> str:
     keywords, filters = build_segment_query(segment, use_sales_nav)
     per_page = page_size(use_sales_nav)
 
-    if not keywords and not filters:
+    if not keywords and not filters and not search_url:
         return _no_query_output(record, persona_idx, persona_count, segment)
 
     async def _search(kw: str, flt: dict[str, Any]) -> list[dict]:
         results, _cursor = await client.search_people(
             account_id=search_acct_id,
             keywords=kw,
+            search_url=search_url,
             count=per_page,
-            use_sales_navigator=use_sales_nav,
+            use_sales_navigator=use_sales_nav or bool(search_url),
             search_account_id=search_account_override,
             raise_on_error=True,
             **flt,
@@ -367,7 +369,7 @@ async def _preview(icp_id: str, persona: int, limit: int) -> str:
     lines = [_header(record, persona_idx, persona_count, segment), ""]
     lines.append(_write_disclosure())
     lines.append("")
-    lines.append(_query_block(segment, single, keywords, filters, use_sales_nav))
+    lines.append(_query_block(segment, single, keywords, filters, use_sales_nav or bool(search_url)))
     lines.append("")
 
     returned = len(profiles)
@@ -379,15 +381,20 @@ async def _preview(icp_id: str, persona: int, limit: int) -> str:
     )
     lines.append(
         f"create_campaign runs this same search with up to "
-        f"{max_pages(use_sales_nav)} pages of pagination; the preview reads the "
+        f"{max_pages(use_sales_nav or bool(search_url))} pages of pagination; the preview reads the "
         "first page only, so it sees at most one page of whatever the campaign "
         "would collect."
     )
     lines.append("")
 
     # ── Per-filter count contribution ──
-    lines.append(await _count_contribution(_search, keywords, filters, returned, capped, per_page))
-    lines.append("")
+    if not search_url:
+        lines.append(await _count_contribution(_search, keywords, filters, returned, capped, per_page))
+        lines.append("")
+    else:
+        lines.append("── Per-filter contribution ──")
+        lines.append("Not measured: the search is a literal Sales Navigator URL, not structured filters.")
+        lines.append("")
 
     if not profiles:
         lines.append(
@@ -465,6 +472,12 @@ def _query_block(
     filters: dict[str, Any],
     use_sales_nav: bool,
 ) -> str:
+    search_url = segment.get("search_url")
+    if search_url:
+        lines = ["── Search built from this ICP (Sales Navigator URL) ──"]
+        lines.append(f"url: {search_url}")
+        return "\n".join(lines)
+
     mode = "Sales Navigator search" if use_sales_nav else "Classic LinkedIn search"
     lines = [f"── Search built from this ICP ({mode}) ──"]
     lines.append(f"keywords: {json.dumps(keywords)}" if keywords else "keywords: (none sent)")

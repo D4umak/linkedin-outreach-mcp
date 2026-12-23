@@ -47,6 +47,13 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.566 (2026-12-23)
+- Fix: wire Sales Navigator search URL in run_create_campaign and add tests
+- Revert "fix: address reviewer requirements for rule skipping in copywriter render"
+- Fix: address reviewer requirements for rule skipping in copywriter render
+- Fix: keep Sales Nav search helpers in dead code audit
+- New: support Sales Navigator search URLs in MCP tools
+
 ## v0.10.565 (2026-12-23)
 - The daily gateway check trusts the pilot space's own certificate by its fingerprint (api #10051)
 - Fix: update first_name test expectations for all-caps normalization (#10230)

@@ -57,6 +57,12 @@ from ..linkedin import (
 )
 from ..db.async_bridge import run_db
 from ..services.count_words import count_noun
+from ..services.people_search import (
+    SalesNavigatorUrlError,
+    classify_linkedin_search_url,
+    is_sales_navigator_people_url,
+    validate_sales_navigator_people_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +289,7 @@ async def run_create_campaign(
     """Create a new outreach campaign.
 
     Args:
-        target_description: Who to target (e.g. "CTOs at fintech startups").
+        target_description: Who to target (e.g. "CTOs at fintech startups"), or a LinkedIn Sales Navigator people search URL.
         campaign_name: Optional name for the campaign.
         icp_id: Optional saved ICP ID to reuse.
         company_context: Optional website URL or company description.
@@ -502,8 +508,27 @@ async def run_create_campaign(
     # ── Step 3: Load saved ICP or generate new one ──
     saved_icp_result: IcpResult | None = None
     icp_record: dict | None = None
+    icp: dict = {}
 
-    if icp_id:
+    if classify_linkedin_search_url(target_description) != "invalid":
+        try:
+            url = validate_sales_navigator_people_url(target_description)
+        except SalesNavigatorUrlError as exc:
+            await client.close()
+            return f"❌ {exc.message}"
+        # A Sales Navigator search URL bypasses LLM generation: the ICP is the URL itself (api #10229).
+        icp = {
+            "segments": [{
+                "name": "Sales Navigator search",
+                "titles": [],
+                "keywords": "",
+                "locations": [],
+                "search_url": url,
+            }],
+            "summary": "LinkedIn Sales Navigator people search results.",
+            "campaign_name": "Sales Navigator search",
+        }
+    elif icp_id:
         # Full ID first, then prefix match — shared with icp(action='preview')
         # so both tools resolve the same truncated id to the same ICP.
         from ..services.icp_search import resolve_icp_record
@@ -527,7 +552,11 @@ async def run_create_campaign(
 
     judged_icp: dict = {}
     precomputed_verdict: dict | None = None
-    if saved_icp_result and saved_icp_result.icps:
+    if is_sales_navigator_people_url(target_description):
+        # A Sales Navigator search URL bypasses LLM generation: the ICP is the URL itself (api #10229).
+        # icp was already set above.
+        judged_icp = icp
+    elif saved_icp_result and saved_icp_result.icps:
         # Use saved ICP — build segments from enriched data
         icp = _icp_result_to_legacy(saved_icp_result, target_description)
         # A saved ICP may carry an audit, but against the goal it was generated
@@ -586,13 +615,17 @@ async def run_create_campaign(
     # nobody: the audience is the list the user typed, so there is nothing to
     # audit and a mismatch verdict would refuse the one shape that cannot
     # drift (heylead#407).
-    refusal, goal_match_notes = (None, "") if named_people else await _goal_match_gate(
-        target_description=target_description,
-        offer=project_brief or company_context or "",
-        icp_json=judged_icp,
-        precomputed=precomputed_verdict,
-        force=force,
-        goal=wanted_goal,
+    refusal, goal_match_notes = (
+        (None, "")
+        if (named_people or is_sales_navigator_people_url(target_description))
+        else await _goal_match_gate(
+            target_description=target_description,
+            offer=project_brief or company_context or "",
+            icp_json=judged_icp,
+            precomputed=precomputed_verdict,
+            force=force,
+            goal=wanted_goal,
+        )
     )
     if workspace_has_changed():
         return workspace_changed
@@ -612,7 +645,7 @@ async def run_create_campaign(
         snippets=None,
         target_description=target_description,
     )
-    if not competitor_names:
+    if not competitor_names and not is_sales_navigator_people_url(target_description):
         try:
             if not use_hosted_competitors:
                 competitor_names = await _research_campaign_competitors(
@@ -782,6 +815,7 @@ async def run_create_campaign(
         for seg_idx, segment in enumerate(segments):
             titles = segment.get("titles", [])
             has_structured = segment.get("has_structured", False)
+            search_url = str(segment.get("search_url") or "")
 
             # Keywords + structured filters, built by the shared builder that
             # icp(action='preview') calls, so the preview shows this request.
@@ -791,12 +825,15 @@ async def run_create_campaign(
 
             # Directory first: reuse people the shared pool already has.
             # Merge only — a full directory must not cancel LinkedIn search.
-            segment_prospects = await run_db(
-                _directory_prospects_for_segment,
-                segment,
-                _SEGMENT_SEAT_TARGET,
-                abm_company_name,
-            )
+            if search_url and not titles:
+                segment_prospects = []
+            else:
+                segment_prospects = await run_db(
+                    _directory_prospects_for_segment,
+                    segment,
+                    _SEGMENT_SEAT_TARGET,
+                    abm_company_name,
+                )
             if segment_prospects:
                 logger.info(
                     "Segment '%s': %d prospects from local directory",
@@ -823,8 +860,9 @@ async def run_create_campaign(
                     prospects, next_cursor = await client.search_people(
                         account_id=search_acct_id,
                         keywords=search_keywords,
+                        search_url=search_url,
                         count=fetch_count,
-                        use_sales_navigator=use_sales_nav,
+                        use_sales_navigator=use_sales_nav or bool(search_url),
                         cursor=cursor,
                         search_account_id=_search_account_override,
                         **search_filters,
