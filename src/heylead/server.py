@@ -47,6 +47,14 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.564 (2026-12-23)
+- trigger CI: refresh OID for PR gate re-check
+- New: support search_url in people search
+- The gateway check reads only the VM's own markers, on both issues (api #10051 AC14)
+- The gateway check tells a missed day later, once, and a live space that lost its set-up (api #10051 AC14)
+- Judge the pilot space's day after its last allowed try (api #10051 AC14)
+- Fix: keep the required steps when the Olnevi package lane's passed list is cut to 20
+
 ## v0.10.563 (2026-12-22)
 - Fix: hand the Olnevi package unit its script, folder and home view as a plain runner has them
 - update tool-reference.json for multi-chat inbox read

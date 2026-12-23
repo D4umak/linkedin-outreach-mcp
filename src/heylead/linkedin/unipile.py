@@ -1120,6 +1120,7 @@ class UnipileClient:
         company_headcount_growth: str | None = None,
         search_account_id: str | None = None,
         network_distance: list[int] | None = None,
+        search_url: str | None = None,
         raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Search LinkedIn for people matching criteria via Unipile.
@@ -1141,6 +1142,9 @@ class UnipileClient:
                 of the sending account (a premium Sales Navigator seat). Callers
                 pass this unconditionally because BackendClient takes it; falling
                 back to account_id keeps the two clients interchangeable.
+            search_url: A literal LinkedIn Sales Navigator people search URL.
+                When provided, use_sales_navigator is forced and other filters
+                are ignored.
         """
         search_query = keywords
         if title and title.lower() not in keywords.lower():
@@ -1152,7 +1156,14 @@ class UnipileClient:
         )
 
         # ── Build payload based on search mode ──
-        if use_sales_navigator:
+        if search_url:
+            payload: dict[str, Any] = {
+                "api": "sales_navigator",
+                "category": "people",
+                "limit": min(count, 100),
+                "url": search_url,
+            }
+        elif use_sales_navigator:
             payload = self._build_navigator_payload(
                 keywords=search_query,
                 count=count,

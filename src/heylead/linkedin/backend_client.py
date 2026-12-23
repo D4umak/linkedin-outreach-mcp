@@ -1375,6 +1375,7 @@ class BackendClient:
         company_headcount_growth: str | None = None,
         search_account_id: str | None = None,
         network_distance: list[int] | None = None,
+        search_url: str | None = None,
         raise_on_error: bool = False,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Search LinkedIn for people via the backend proxy with structured filters.
@@ -1389,6 +1390,7 @@ class BackendClient:
             search_account_id: Optional override to route search through a different
                 account (e.g., a premium Sales Navigator account). Must be the user's
                 own account or an active pool account on the backend.
+            search_url: A literal LinkedIn Sales Navigator people search URL.
         """
         search_query = keywords
         if title and title.lower() not in keywords.lower():
@@ -1397,11 +1399,14 @@ class BackendClient:
         url = f"{self.base_url}/api/v1/search"
         payload: dict[str, Any] = {
             "category": "people",
-            "limit": min(count, 100 if use_sales_navigator else 50),
+            "limit": min(count, 100 if use_sales_navigator or search_url else 50),
             "keywords": search_query or "",  # Backend requires keywords field
         }
 
-        if use_sales_navigator:
+        if search_url:
+            payload["api"] = "sales_navigator"
+            payload["url"] = search_url
+        elif use_sales_navigator:
             payload["api"] = "sales_navigator"
             if industry_codes:
                 payload["industry"] = {"include": industry_codes}
