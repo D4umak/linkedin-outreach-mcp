@@ -1,5 +1,5 @@
 {
-  "version": "0.10.566",
+  "version": "0.10.567",
   "default_profile_count": 22,
   "all_count": 48,
   "env_for_all": "HEYLEAD_TOOLS=all",
@@ -527,6 +527,12 @@
           "type": "string",
           "required": false,
           "description": "The language every message to a prospect is written in: \"en\", \"prospect\" (their latest message, else their LinkedIn profile's language, else English) or a code: uk, de, fr, es, pl, pt, it. Never set this without asking the user. Empty leaves it unset: messages go out in English, and launch asks once when the brief is in another language."
+        },
+        {
+          "name": "invite_note_template",
+          "type": "string",
+          "required": false,
+          "description": "Optional fixed string for invitation notes. Personalizes {first_name} and collapses \"Hi {first_name},\" to \"Hi,\" if the name is missing. Max 200 chars (300 for Sales Nav)."
         }
       ]
     },
@@ -944,6 +950,12 @@
           "type": "string",
           "required": false,
           "description": "The language every message to a prospect is written in: \"en\", \"prospect\" (their latest message, else their LinkedIn profile's language, else English) or a code: uk, de, fr, es, pl, pt, it. Never set this without asking the user. Any explicit value, \"en\" included, answers launch's language question. Empty keeps the current value."
+        },
+        {
+          "name": "invite_note_template",
+          "type": "string",
+          "required": false,
+          "description": "Fixed string for invitation notes (max 200/300 chars). Personalizes {first_name} and collapses \"Hi {first_name},\" to \"Hi,\" if the name is missing."
         },
         {
           "name": "booking_link_page_ok",

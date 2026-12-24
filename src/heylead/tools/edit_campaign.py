@@ -79,6 +79,7 @@ async def run_edit_campaign(
     weekly_meeting_target: int = -1,
     # Invite settings
     invite_note: str = "",
+    invite_note_template: str = "",
     withdraw_stale_invites: str = "",
     stale_invite_days: int = 0,
     # InMail escalation settings
@@ -152,6 +153,9 @@ async def run_edit_campaign(
         invite_note: Invitations carry a note: "on" (default) or "off". Off sends
             the bare invitation; the first words are the DM a working day after
             they accept.
+        invite_note_template: Fixed string for invitation notes (max 200/300 chars).
+            Personalizes {first_name} and collapses "Hi {first_name}," to "Hi,"
+            if the name is missing.
         withdraw_stale_invites: Withdraw an unanswered invitation on LinkedIn after
             stale_invite_days: "on" (default) or "off".
         stale_invite_days: Days before withdrawing stale invites (7-60). 0 to keep current.
@@ -218,6 +222,7 @@ async def run_edit_campaign(
         offerings, case_studies, social_proofs, campaign_preferences,
         project_brief, product, go_live, volume, must_confirm,
         offer_outcome, offer_how, offer_proof, offer_ask, offer_confirm,
+        invite_note_template,
     ])
     has_toggle_settings = any([
         enable_follows, enable_endorsements, enable_engagements, enable_followups,
@@ -230,7 +235,7 @@ async def run_edit_campaign(
     # 0 is a real value (no goal this week), so the "unset" sentinel is -1.
     has_target = weekly_meeting_target >= 0
     has_invite_settings = (
-        bool(invite_note) or bool(withdraw_stale_invites) or stale_invite_days > 0
+        bool(invite_note) or bool(invite_note_template) or bool(withdraw_stale_invites) or stale_invite_days > 0
     )
     has_inmail_settings = (
         bool(inmail_fallback) or inmail_fallback_days > 0 or bool(inmail_first_touch)
@@ -252,7 +257,7 @@ async def run_edit_campaign(
         or has_followup_settings or has_invite_settings or has_inmail_settings
         or has_timing_settings or campaign_intent or wanted_type or goal.strip()
         or has_agent_settings or competitor_companies or has_target
-        or wanted_language
+        or wanted_language or invite_note_template
     )
 
     if not has_any:
@@ -415,6 +420,21 @@ async def run_edit_campaign(
                 return "Invalid active_days: each value must be 0-6 (0=Mon, 6=Sun)."
         except ValueError:
             return "Invalid active_days: must be comma-separated numbers (e.g., '0,1,2,3,4')."
+
+    # ── Validate invite_note_template ──
+    cleaned_invite_template = None
+    if invite_note_template:
+        if invite_note_template.strip().lower() in ("off", "none", "clear"):
+            cleaned_invite_template = ""
+        else:
+            from ..constants import invitation_note_max_chars
+            from ..textutil import validate_invite_note_template
+
+            limit = invitation_note_max_chars(bool(await db.get_setting("has_sales_navigator", False)))
+            try:
+                cleaned_invite_template = validate_invite_note_template(invite_note_template, max_chars=limit)
+            except ValueError as e:
+                return f"❌ Invalid invite_note_template: {e}"
 
     # ── Resolve campaign ──
     campaign, err = await db.find_active_campaign(campaign_id)
@@ -771,6 +791,14 @@ async def run_edit_campaign(
             change_descriptions.append(
                 f"Project brief: {cut_at_word(project_brief, 80)}"
             )
+        if cleaned_invite_template is not None:
+            existing_ctx["invite_note_template"] = cleaned_invite_template
+            ctx_changed = True
+            if cleaned_invite_template == "":
+                existing_ctx["invite_note_template"] = ""
+                change_descriptions.append("Invite note template: cleared (back to AI-written)")
+            else:
+                change_descriptions.append(f"Invite note template: {cut_at_word(cleaned_invite_template, 80)}")
 
         # ── Offer card: re-distil on a source-field edit, overlay manual
         #    edits, then confirm (#1993). Re-distil runs FIRST so a manual
@@ -975,6 +1003,8 @@ async def run_edit_campaign(
         sync_settings["booking_link_page_ok"] = bool(config.get("booking_link_confirmed_page"))
     if competitor_companies.strip():
         sync_settings["competitor_companies"] = competitor_companies.strip()
+    if cleaned_invite_template is not None:
+        sync_settings["invite_note_template"] = cleaned_invite_template
     if wanted_language:
         # QA F3: without this line the 15-minute config push would carry the
         # old value back over a dashboard-set language, and back again.

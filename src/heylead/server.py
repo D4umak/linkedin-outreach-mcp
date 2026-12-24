@@ -47,6 +47,22 @@ def _err_text(exc: BaseException) -> str:
 _CHANGELOG = """\
 # HeyLead Changelog
 
+## v0.10.567 (2026-12-24)
+- Fix: remove shadowed imports and duplicate config write (#10286)
+- Fix: address review findings for invite_note_template in client
+- New: implement invite_note_template in heylead client
+- Fix: restore full_name default, keep render_invite_note_template, and align template limit test
+- how to run the Olnevi UX review kit, its limits and where the evidence stays (api #10298)
+- New: the Olnevi page probe reads a hint's own opacity and leaves out what is not on the screen (api #10298)
+- Fix: remove stale test exemption and add missing invite template test
+- Fix: restore tool-reference parity and fix test fallout
+- New: the Olnevi walker waits for a setup button, retakes a spoiled screen, and can plant faults (api #10298)
+- New: Olnevi UX review kit, language, readability and wording scripts (api #10298)
+- New: the Olnevi walker passes the setup screens itself (api #10298)
+- New: Olnevi UX review kit, walker and safe press (api #10298)
+- Fix: restore DEFAULT_GREETING fallback in first_name
+- New: implement invite_note_template campaign setting
+
 ## v0.10.566 (2026-12-23)
 - Fix: wire Sales Navigator search URL in run_create_campaign and add tests
 - Revert "fix: address reviewer requirements for rule skipping in copywriter render"
@@ -3699,6 +3715,7 @@ async def create_campaign(
     force: bool = False,
     goal: str = "",
     message_language: str = "",
+    invite_note_template: str = "",
 ) -> str:
     """Create a LinkedIn outreach campaign from a natural language description.
 
@@ -3789,6 +3806,9 @@ async def create_campaign(
             es, pl, pt, it. Never set this without asking the user. Empty
             leaves it unset: messages go out in English, and launch asks once
             when the brief is in another language.
+        invite_note_template: Optional fixed string for invitation notes.
+            Personalizes {first_name} and collapses "Hi {first_name}," to "Hi,"
+            if the name is missing. Max 200 chars (300 for Sales Nav).
     """
     from .tools.create_campaign import run_create_campaign
     from .tools.organization import refuse_if_viewer
@@ -3814,6 +3834,7 @@ async def create_campaign(
                 force=force,
                 goal=goal,
                 message_language=message_language,
+                invite_note_template=invite_note_template,
             ),
         )
     except Exception as e:
@@ -4315,6 +4336,7 @@ async def edit_campaign(
     send_in_business_hours: str = "",
     active_days: str = "",
     message_language: str = "",
+    invite_note_template: str = "",
     booking_link_page_ok: bool = False,
 ) -> str:
     """Change one running or drafted campaign's settings.
@@ -4434,6 +4456,9 @@ async def edit_campaign(
             es, pl, pt, it. Never set this without asking the user. Any
             explicit value, "en" included, answers launch's language question.
             Empty keeps the current value.
+        invite_note_template: Fixed string for invitation notes (max 200/300 chars).
+            Personalizes {first_name} and collapses "Hi {first_name}," to "Hi,"
+            if the name is missing.
     """
     from .tools.edit_campaign import run_edit_campaign
     from .tools.organization import refuse_if_viewer
@@ -4495,6 +4520,7 @@ async def edit_campaign(
                 campaign_type=campaign_type,
                 goal=goal,
                 message_language=message_language,
+                invite_note_template=invite_note_template,
             ),
             campaign_id=campaign_id,
         )

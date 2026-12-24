@@ -393,8 +393,9 @@ def campaign_plan(
         )
     steps.append(PlanStep("find", "Find", find, find_hint))
 
+    has_invite_template = bool(str(context.get("invite_note_template") or cfg.get("invite_note_template") or "").strip())
     sentence = plan_voice.voice_sentence(voice_state)
-    invite_carries = autopilot and not connections_only
+    invite_carries = autopilot and _flag(cfg, "invite_note", True) and not connections_only and not has_invite_template
     if not connections_only:
         steps.append(PlanStep("warmup", "Warm-up", _warmup_line(cfg), "Before each invitation"))
         steps.append(PlanStep(
@@ -405,8 +406,17 @@ def campaign_plan(
             # The quoted sentence ends with its own full stop; a "." after the
             # clause read 'assistant.".' (UI QA of #1561, F1). In review mode
             # the invitation carries no note (heylead-api#5378, Option B).
-            + (_with_sentence(f"each with a short note{plan_voice.voiced(voice_state)}.", sentence)
-               if autopilot else "without a note (review mode)."),
+            + (
+                "with your fixed invitation note template."
+                if autopilot and _flag(cfg, "invite_note", True) and has_invite_template else
+                _with_sentence(f"each with a short note{plan_voice.voiced(voice_state)}.", sentence)
+                if autopilot and _flag(cfg, "invite_note", True) else
+                "without a note (invite notes are off on this campaign)."
+                if autopilot and not _flag(cfg, "invite_note", True) else
+                "without a note while Review mode is on — your fixed template is used once Autopilot is on."
+                if not autopilot and _flag(cfg, "invite_note", True) and has_invite_template else
+                "without a note (review mode)."
+            ),
             send_hint,
         ))
         steps.append(PlanStep("accept", "Accept", ACCEPT_LINE, "A few days later"))

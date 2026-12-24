@@ -130,6 +130,7 @@ def build_campaign_config(
     message_language: str = "",
     icp_id: str = "",
     competitor_source: str = "",
+    invite_note_template: str = "",
 ) -> dict:
     """The config_json a new campaign starts with.
 
@@ -173,6 +174,7 @@ def build_campaign_config(
         "enable_followups": True,
         # Invitation toggle
         "enable_invitations": not is_connections_only,
+        "invite_note_template": invite_note_template,
         # Connections-only flag
         "connections_only": is_connections_only,
         # Seeded from named people: the queue IS the list the user gave, so
@@ -285,6 +287,7 @@ async def run_create_campaign(
     _internal_source: str = "",
     goal: str = "",
     message_language: str = "",
+    invite_note_template: str = "",
 ) -> str:
     """Create a new outreach campaign.
 
@@ -322,6 +325,9 @@ async def run_create_campaign(
             fr, es, pl, pt, it. Never set this without asking the user. Empty
             leaves it unset: messages go out in English, and launch asks once
             when the brief is in another language.
+        invite_note_template: Optional fixed string for invitation notes.
+            Personalizes {first_name} and collapses "Hi {first_name}," to "Hi,"
+            if the name is missing. Max 200 chars (300 for Sales Nav).
 
     Flow:
     1. Check setup is complete + free tier limits
@@ -359,6 +365,17 @@ async def run_create_campaign(
         bad_language = _validate_language(message_language)
         if bad_language:
             return f"❌ {bad_language}"
+
+    # Validate invite_note_template (heylead-api#10286)
+    if invite_note_template:
+        from ..constants import invitation_note_max_chars
+        from ..textutil import validate_invite_note_template
+        # Seat-aware limit: Sales Nav 300, Standard 200.
+        limit = invitation_note_max_chars(bool(await run_db(get_setting, "has_sales_navigator", False)))
+        try:
+            invite_note_template = validate_invite_note_template(invite_note_template, max_chars=limit)
+        except ValueError as e:
+            return f"❌ Invalid invite_note_template: {e}"
 
     # Validate goal (#1153), also before any I/O. The goal decides
     # campaign_type; a contradicting pair is refused rather than guessed.
@@ -1284,6 +1301,7 @@ async def run_create_campaign(
             if icp_record and saved_icp_result and saved_icp_result.icps
             else ""
         ),
+        invite_note_template=invite_note_template,
     )
 
     # Build context_json — persist brief + short offerings so prompts have both
@@ -1291,6 +1309,8 @@ async def run_create_campaign(
     context = build_context_payload(
         company_context=company_context, project_brief=project_brief,
     )
+    if invite_note_template:
+        context["invite_note_template"] = invite_note_template
 
     # The Offer card: what every message will land (#1993). Distilled once
     # from the paste; the owner reads it below and launch confirms it.
@@ -1485,6 +1505,8 @@ async def run_create_campaign(
         output_lines.append("Searched via premium account (Sales Navigator)")
     elif use_sales_nav:
         output_lines.append("Searched with Sales Navigator")
+    if invite_note_template:
+        output_lines.append(f"Invite note template: {cut_at_word(invite_note_template, 80)}")
     output_lines.append(f"{count_noun(len(prospects_to_save), 'prospect')} queued")
     if nameless_dropped:
         output_lines.append(

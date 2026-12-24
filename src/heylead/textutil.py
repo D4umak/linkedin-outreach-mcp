@@ -45,6 +45,10 @@ _HONORIFICS = frozenset({
     "rev", "fr", "herr", "frau", "mme", "mlle", "пан", "пані", "m",
 })
 
+INVITE_NOTE_FIRST_NAME_TOKEN = "{first_name}"
+INVITE_NOTE_FIRST_NAME_BUDGET = 15
+INVITE_NOTE_DEFAULT_MAX_CHARS = 200
+
 
 def _clean_name(name: str | None) -> str:
     """Pictographs and zero-width characters taken out, spaces closed up (api #5650)."""
@@ -121,12 +125,154 @@ def first_name(name: str | None, fallback: str = DEFAULT_GREETING) -> str:
     # Normalise single-word all-caps given name (e.g. "SARAH" -> "Sarah") (api #10230).
     if sum(ch.isalpha() for ch in first) < 2:
         return fallback
+
     if first.isupper():
         if len(words) == 1 and sum(ch.isalpha() for ch in first) >= 3:
             return first.capitalize()
         return fallback
 
     return first
+
+
+def normalize_invite_note_template(raw: str | None) -> str:
+    """Normalizes case-insensitive {first_name} to {first_name}."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    # Normalize {FIRST_NAME}, {First_Name}, etc to {first_name}
+    return re.sub(r"\{first_name\}", INVITE_NOTE_FIRST_NAME_TOKEN, text, flags=re.I)
+
+
+def validate_invite_note_template(raw: str | None, *, max_chars: int = INVITE_NOTE_DEFAULT_MAX_CHARS) -> str:
+    """Normalizes and validates an invite note template.
+
+    Rejects unsupported tokens, control characters, and length overflows.
+    """
+    text = normalize_invite_note_template(raw)
+    if not text:
+        return ""
+
+    # Rejects control characters
+    if any(ord(c) < 32 for c in text):
+        raise ValueError("Template contains a control character.")
+
+    # Rejects unsupported placeholders or stray delimiters
+    # Rejects tokens with whitespace inside: {first name}, [Company Name]
+    # or any placeholder-like shape that isn't exactly {first_name}
+    remainder = text
+    # Case-insensitive replacement of valid token to check what's left
+    remainder = re.sub(re.escape(INVITE_NOTE_FIRST_NAME_TOKEN), "", remainder, flags=re.I)
+
+    # If any { [ < > ] } remain, they are either unsupported tokens or stray delimiters
+    if re.search(r"[\{\}\[\]<>]", remainder):
+        # Specific error for whitespace tokens if we find one
+        if re.search(r"[\{\[\<][^\}\]\>]*\s+[^\}\]\>]*[\}\]\>]", text):
+            raise ValueError("Template contains a token with whitespace.")
+        raise ValueError("Template contains unsupported tokens or stray delimiters.")
+
+    # Length check
+    has_token = INVITE_NOTE_FIRST_NAME_TOKEN in text
+    if has_token:
+        # The requirement (api #10286) is that the template length itself
+        # must be <= max_chars - INVITE_NOTE_FIRST_NAME_BUDGET.
+        limit = max_chars - INVITE_NOTE_FIRST_NAME_BUDGET
+        if len(text) > limit:
+            raise ValueError(f"Template is too long ({len(text)} > {limit} with name budget).")
+    elif len(text) > max_chars:
+        raise ValueError(f"Template is too long ({len(text)} > {max_chars}).")
+
+    return text
+
+
+def _has_unresolved_placeholder(text: str) -> bool:
+    """Returns True if the text contains any token-like shape (e.g. {foo}, [bar], <baz>)
+    or stray delimiters that aren't valid tokens. Rejects tokens with whitespace."""
+    # Case-insensitive replacement of valid token to check what's left
+    remainder = re.sub(re.escape(INVITE_NOTE_FIRST_NAME_TOKEN), "", text, flags=re.I)
+
+    # If any { [ < > ] } remain, they are either unsupported tokens or stray delimiters
+    if re.search(r"[\{\}\[\]<>]", remainder):
+        return True
+    return False
+
+
+def _render_without_first_name(template: str) -> tuple[str, str | None]:
+    """Collapses or strips the {first_name} token when no first name is available.
+
+    Returns (rendered_text, None) if the token was in a safe position (leading greeting
+    or start of string), otherwise returns ("", "template_missing_first_name").
+    """
+    # Check if the token is in a "safe" position:
+    # 1. Leading greeting: "Hi {first_name}"
+    # 2. Start of string: "{first_name}"
+    greeting_pattern = rf"^(Hi|Hello|Hey|Greetings|Dear)\s+{re.escape(INVITE_NOTE_FIRST_NAME_TOKEN)}"
+    is_greeting = bool(re.search(greeting_pattern, template, flags=re.I))
+    is_leading = template.startswith(INVITE_NOTE_FIRST_NAME_TOKEN)
+
+    # If {first_name} appears elsewhere (not as a leading greeting or at start of string),
+    # it's mid-sentence and we can't safely strip it.
+    safe_template = re.sub(greeting_pattern, "", template, flags=re.I) if is_greeting else \
+                    template[len(INVITE_NOTE_FIRST_NAME_TOKEN):] if is_leading else \
+                    None
+
+    if safe_template is None:
+        # Not in a safe position. If present at all, it's mid-sentence or missing.
+        # But we only care if it IS present and not in a safe spot.
+        if INVITE_NOTE_FIRST_NAME_TOKEN in template.lower():
+            return "", "template_missing_first_name"
+        return template.strip(), None
+
+    # Double check for a second {first_name} mid-sentence
+    if INVITE_NOTE_FIRST_NAME_TOKEN in safe_template.lower():
+        return "", "template_missing_first_name"
+
+    # "Hi {first_name}, ..." -> "Hi, ..."
+    if is_greeting:
+        res = re.sub(greeting_pattern, r"\1", template, flags=re.I)
+    # If it was leading: "{first_name}, ..." -> "..."
+    else:
+        res = template[len(INVITE_NOTE_FIRST_NAME_TOKEN):].lstrip(" ,;—–-")
+        # Capitalize first letter if we stripped the lead
+        if res:
+            res = res[0].upper() + res[1:]
+
+    # Final cleanup of any remaining double spaces
+    res = res.replace("  ", " ").strip()
+    # If after rendering without name, we still have placeholders or it's empty, it's a failure
+    if not res or _has_unresolved_placeholder(res):
+        return "", "template_missing_first_name"
+
+    return res, None
+
+
+def render_invite_note_template(template: str | None, prospect_name: str | None, *, max_chars: int = INVITE_NOTE_DEFAULT_MAX_CHARS) -> tuple[str, str | None]:
+    """Deterministically renders a template for a prospect."""
+    tmpl = normalize_invite_note_template(template)
+    if not tmpl:
+        return "", None
+
+    fname = first_name(prospect_name, fallback="")
+
+    if fname:
+        rendered = tmpl.replace(INVITE_NOTE_FIRST_NAME_TOKEN, fname)
+        if not rendered or _has_unresolved_placeholder(rendered):
+            return "", "template_missing_first_name"
+        if len(rendered) <= max_chars:
+            return rendered, None
+        # If too long with first name, try falling back to empty form
+
+    # No first name or first name made it too long
+    rendered, reason = _render_without_first_name(tmpl)
+    if reason:
+        return "", reason
+
+    if not rendered or _has_unresolved_placeholder(rendered):
+        return "", "template_missing_first_name"
+
+    if len(rendered) > max_chars:
+        return "", "template_too_long"
+
+    return rendered, None
 
 
 def full_name(name: str | None, fallback: str = DEFAULT_GREETING) -> str:
